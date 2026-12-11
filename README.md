@@ -35,6 +35,7 @@ watch x
 | `clock think every 10 sim` | Ticks once every 10 ticks of `sim`. |
 | `clock landed when h < 0 or t > 30` | An **event** is a clock too: it ticks whenever its condition holds. Comparisons are only allowed here, so everything else stays smooth. |
 | `landed` (in an expression) | A clock reads as its tick count. |
+| *(events are exact)* | Events happen **between** heartbeats. While `landed` ticks, every stream reads as its value at the exact moment `height` crossed 0. That moment is smooth in what caused it, so feedback can push on *when* something happened: `w <= time on landed` teaches the rocket to land sooner. |
 | `draw rocket(x: 0, y: h, flame: f)` | Map values to the picture. Shapes: `camera`, `ground`, `pad`, `rocket`, `circle`, `line`, `planet`. |
 | `watch EXPR [on C] [as "label"]` | Chart a value every time `C` ticks. Watch on an event clock to see learning across attempts. |
 

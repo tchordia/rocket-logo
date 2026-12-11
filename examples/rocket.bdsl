@@ -5,7 +5,9 @@
 // Nothing here says "if too low, fire harder".
 //
 // Things to try:
-//   - remove the height term from the feedback: what does it learn?
+//   - set the time cost to 0: what does it learn? (watch flight time)
+//   - set it to 0.5: what does a rocket in a hurry do?
+//   - remove the height term from the feedback
 //   - change `rate`, or make it a constant
 //   - give the pilot a new sense (time? height * velocity?)
 
@@ -34,7 +36,10 @@ time     <~ time + dt
 clock landed when height < 0 or time > 30
 
 // ── feedback: what a good landing means ───────────────────────
-w_height, w_speed, bias <= (velocity / 10)^2 + (height / 100)^2 on landed
+// Events happen between heartbeats, at the exact moment the condition
+// became true, so even *when* the rocket landed can feel pressure.
+time_cost = 0.1
+w_height, w_speed, bias <= (velocity / 10)^2 + (height / 100)^2 + time_cost * time / 30 on landed
 
 // ── the learner responds, once per attempt ───────────────────
 // `landed` is a stream too: it counts attempts, so the steps can
@@ -56,5 +61,6 @@ draw rocket(x: 0, y: height, flame: throttle, size: 14)
 watch throttle
 watch velocity
 watch abs(velocity) on landed as "touchdown speed"
+watch time on landed as "flight time"
 watch w_speed on landed
 watch w_height on landed

@@ -147,6 +147,51 @@ test("memory stays bounded for streams that never reset", () => {
   assert.ok(Number.isFinite(w.get("p")));
 });
 
+test("events happen between heartbeats, and their timing feels pressure", () => {
+  // A ball falls; the loss is *when* it lands. Heavier gravity lands sooner.
+  const source = (g: number) => `
+    stream g = ${g}
+    stream h = 100
+    stream v = 0
+    stream t = 0
+    v <~ v - g * 0.01
+    h <~ h + v * 0.01
+    t <~ t + 0.01
+    clock landed when h < 0 or t > 1000
+    g <= t on landed
+    watch t on landed
+    watch h on landed
+  `;
+  const land = (g: number) => {
+    const w = World.fromSource(source(g));
+    w.run(600);
+    return { w, t: w.watches()[0].values[0], h: w.watches()[1].values[0] };
+  };
+  const { w, t, h } = land(9.8);
+  assert.ok(Math.abs(h) < 1e-9, `event sees the exact crossing, h = ${h}`);
+  assert.ok(Math.round(t * 100) !== t * 100, "landing time falls between heartbeats");
+  const pressure = w.streams().find((s) => s.name === "g")!.pressure;
+  const eps = 1e-5;
+  const fd = (land(9.8 + eps).t - land(9.8 - eps).t) / (2 * eps);
+  assert.ok(Math.abs(pressure - fd) < 1e-6, `pressure ${pressure} vs finite difference ${fd}`);
+  assert.ok(Math.abs(pressure - -Math.sqrt(200 / 9.8) / (2 * 9.8)) < 0.002, "close to the continuous answer");
+});
+
+test("a stream an event resets is not blended by later events", () => {
+  // `a` resets x; `b` fires on the same heartbeat (because `a` ticked) and
+  // must see the reset value, not something between the old x and 0.
+  const w = World.fromSource(`
+    stream x = 0
+    x <~ x + 1
+    clock a when x > 2.5
+    clock b when a > 0
+    x <~ 0 on a
+    watch x on b
+  `);
+  w.run(3);
+  assert.deepEqual(w.watches()[0].values, [0]);
+});
+
 test("the rocket learns to land more softly", () => {
   const w = World.fromSource(example("rocket.bdsl"), { seed: 1 });
   w.run(400000);

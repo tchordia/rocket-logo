@@ -19,7 +19,14 @@ export interface ClockDef {
   every: number;
   parent: number; // for "every"
   cond: Fn | null; // for "when"
+  /**
+   * For "when": given the world now and one heartbeat ago, how far through
+   * that heartbeat (0..1) the condition became true. Smooth in the values
+   * involved, so pressure can flow through *when* an event happened.
+   */
+  crossing: Crossing | null;
 }
+export type Crossing = (now: Ctx, before: Ctx) => d.V;
 export interface StreamDef {
   name: string;
   init: Fn;
@@ -106,7 +113,7 @@ class Compiler {
       // Every program has a heartbeat. If none is named, it's called `tick`.
       if (this.names.has("tick")) throw new BdslError("'tick' is used, so declare a base clock with 'clock NAME'", this.names.get("tick")!.pos);
       this.bind("tick", { kind: "clock", index: p.clocks.length }, { line: 1, col: 1 });
-      p.clocks.push({ name: "tick", kind: "base", every: 0, parent: -1, cond: null });
+      p.clocks.push({ name: "tick", kind: "base", every: 0, parent: -1, cond: null, crossing: null });
     }
     const heartbeat = p.clocks.findIndex((c) => c.kind === "base");
     p.rules = p.clocks.map(() => []);
@@ -124,7 +131,10 @@ class Compiler {
               throw new BdslError(`clock '${s.name}' can't count its own ticks`, s.trigger.parent.pos);
             }
           }
-          if (s.trigger.kind === "when") c.cond = this.expr(s.trigger.cond, null, true);
+          if (s.trigger.kind === "when") {
+            c.cond = this.expr(s.trigger.cond, null, true);
+            c.crossing = this.crossing(s.trigger.cond);
+          }
           break;
         }
         case "stream":
@@ -194,7 +204,7 @@ class Compiler {
     for (const s of this.stmts) {
       if (s.kind === "clock") {
         this.bind(s.name, { kind: "clock", index: p.clocks.length }, s.pos);
-        p.clocks.push({ name: s.name, kind: s.trigger.kind, every: s.trigger.kind === "every" ? s.trigger.n : 0, parent: -1, cond: null });
+        p.clocks.push({ name: s.name, kind: s.trigger.kind, every: s.trigger.kind === "every" ? s.trigger.n : 0, parent: -1, cond: null, crossing: null });
       } else if (s.kind === "stream") {
         this.bind(s.name, { kind: "stream", index: p.streams.length }, s.pos);
         p.streams.push({ name: s.name, init: () => d.zero(), isTarget: false, keepsHistory: false });
@@ -331,6 +341,43 @@ class Compiler {
       case "call":
         return this.call(e as Extract<Expr, { kind: "call" }>, self, cond, reads);
     }
+  }
+
+  /**
+   * Where inside the last heartbeat a condition became true.
+   *
+   * Each comparison is a gap that is negative when true (`a < b` is
+   * a - b). If the gap was still >= 0 a heartbeat ago, the values moved
+   * linearly in between, so it closed at  before / (before - now).
+   * `or` happens at its earliest true part, `and` at its latest.
+   */
+  private crossing(e: Expr): Crossing {
+    if (e.kind === "binary" && (e.op === "<" || e.op === ">")) {
+      const l = this.expr(e.left, null, true);
+      const r = this.expr(e.right, null, true);
+      const gap = e.op === "<" ? (c: Ctx) => d.sub(l(c), r(c)) : (c: Ctx) => d.sub(r(c), l(c));
+      return (now, before) => {
+        const g1 = gap(now);
+        const g0 = gap(before);
+        if (g1.v >= 0) return d.constant(1); // not true now
+        if (g0.v < 0) return d.constant(0); // already true a heartbeat ago
+        return d.div(g0, d.sub(g0, g1));
+      };
+    }
+    if (e.kind === "binary" && (e.op === "and" || e.op === "or")) {
+      const a = this.crossing(e.left);
+      const b = this.crossing(e.right);
+      const l = this.expr(e.left, null, true);
+      const r = this.expr(e.right, null, true);
+      return (now, before) => {
+        const la = l(now).v !== 0;
+        const rb = r(now).v !== 0;
+        if (e.op === "or" && la !== rb) return la ? a(now, before) : b(now, before);
+        return (e.op === "or" ? d.min : d.max)(a(now, before), b(now, before));
+      };
+    }
+    // Anything else (a plain value): treat it as true from the start.
+    return () => d.constant(0);
   }
 
   private defineReads(index: number, reads: Set<number>): void {

@@ -5,6 +5,11 @@ import * as d from "./diff.ts";
 //
 //   1. Every base clock ticks.
 //   2. Every event clock (`clock x when ...`) whose condition holds ticks.
+//      Events happen *between* heartbeats: the runtime finds how far
+//      through the last heartbeat the condition became true, and while the
+//      event observes and computes, every stream reads as its value at that
+//      exact moment. That moment is smooth in the values that caused it, so
+//      feedback can push on *when* something happened, not just on what.
 //
 // When a clock ticks:
 //   a. it observes: watches record, and feedback measures its loss and
@@ -51,6 +56,13 @@ export class World implements Ctx {
   readonly program: Program;
   step = 0;
   private values: d.V[];
+  /** Values one heartbeat ago, for locating events between heartbeats. */
+  private before: d.V[] = [];
+  private readonly beforeCtx: Ctx;
+  /** While an event ticks: how far through the heartbeat it happened. */
+  private at: d.V | null = null;
+  private inEvents = false;
+  private atCache: (d.V | null)[] = [];
   private pressures: number[];
   private lastPressures: number[];
   private counts: number[];
@@ -79,6 +91,16 @@ export class World implements Ctx {
     this.series = p.watches.map((w) => ({ label: w.label, clock: p.clocks[w.clock].name, values: [], total: 0 }));
 
     // Starting values may refer to each other's starting values, in order.
+    const beforeCache: (d.V | null)[] = p.defines.map(() => null);
+    this.beforeCtx = {
+      value: (i) => this.before[i],
+      define: (i) => (beforeCache[i] ??= p.defines[i].fn(this.beforeCtx)),
+      clockCount: (i) => this.counts[i],
+      pressure: (i) => this.pressures[i],
+      random: () => this.rng(),
+    };
+    this.resetBefore = () => beforeCache.fill(null);
+
     this.values = p.streams.map(() => d.zero());
     p.streams.forEach((s, i) => {
       this.values[i] = this.own(i, s.init(this));
@@ -93,7 +115,16 @@ export class World implements Ctx {
   // ── Ctx ────────────────────────────────────────────────────────────────
 
   value(stream: number): d.V {
-    return this.values[stream];
+    const now = this.values[stream];
+    if (!this.at) return now;
+    // Inside an event: the value at the moment the event happened.
+    let v = this.atCache[stream];
+    if (!v) {
+      const was = this.before[stream];
+      v = was === now ? now : d.add(was, d.mul(this.at, d.sub(now, was)));
+      this.atCache[stream] = v;
+    }
+    return v;
   }
   define(index: number): d.V {
     let v = this.defineCache[index];
@@ -122,17 +153,22 @@ export class World implements Ctx {
 
   private heartbeat(): void {
     this.step++;
+    this.before = this.values.slice();
+    this.resetBefore();
     for (const c of this.baseClocks) this.tick(c);
+    this.inEvents = true;
     for (const c of this.eventClocks) {
-      if (this.program.clocks[c].cond!(this).v) this.tick(c);
+      const clock = this.program.clocks[c];
+      if (clock.cond!(this).v) this.tick(c, clock.crossing!(this, this.beforeCtx));
     }
+    this.inEvents = false;
     if (this.step % this.horizon === 0) d.truncate(this.values, this.step - this.horizon);
   }
 
-  private tick(clock: number): void {
+  private tick(clock: number, at: d.V | null = null): void {
     const p = this.program;
     this.counts[clock]++;
-    this.invalidate();
+    this.enterMoment(at);
 
     // a. observe
     p.watches.forEach((w, i) => {
@@ -146,15 +182,16 @@ export class World implements Ctx {
 
     // b. move: compute every next value from current values, then commit
     const rules = p.rules[clock];
-    if (rules.length) {
-      const next = rules.map((r) => r.fn(this));
-      rules.forEach((r, k) => {
-        this.values[r.stream] = this.own(r.stream, next[k]);
-        this.lastPressures[r.stream] = this.pressures[r.stream];
-        this.pressures[r.stream] = 0;
-      });
-      this.invalidate();
-    }
+    const next = rules.map((r) => r.fn(this));
+    this.enterMoment(null);
+    rules.forEach((r, k) => {
+      this.values[r.stream] = this.own(r.stream, next[k]);
+      // A stream an event just set has no "between" any more.
+      if (this.inEvents) this.before[r.stream] = this.values[r.stream];
+      this.lastPressures[r.stream] = this.pressures[r.stream];
+      this.pressures[r.stream] = 0;
+    });
+    if (rules.length) this.invalidate();
 
     // c. clocks that count this one
     for (const child of this.children[clock]) {
@@ -169,6 +206,15 @@ export class World implements Ctx {
     // need their past: both can forget how their value was computed.
     const keep = s.keepsHistory;
     return new d.V(v.v, keep ? [v] : null, keep ? [1] : null, stream, this.step);
+  }
+
+  private readonly resetBefore: () => void;
+
+  /** Read streams at a moment inside the last heartbeat (or at its end). */
+  private enterMoment(at: d.V | null): void {
+    this.at = at && at.v < 1 ? at : null;
+    this.atCache = this.program.streams.map(() => null);
+    this.invalidate();
   }
 
   private invalidate(): void {

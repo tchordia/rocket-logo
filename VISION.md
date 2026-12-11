@@ -135,6 +135,14 @@ A **rocket lander**, where the player is the programmer. A seed language, a simp
 - Is feedback itself a learner (a learned judge)?
 - How are abstractions defined, named and shared? (Units and functions exist now. Units already connect by being handed stream names, which makes them the same stream.)
 - Ports, parked on purpose, since several shapes are plausible: `port`/`public stream` to mark a unit's connectable surface; units returning streams; and an `is` keyword (`a is b`) for "these two names are the same stream", decided after construction. Two streams can then relate in exactly three ways: `a <~ b` (follows), `a <=> b` (pulled together), `a is b` (the same).
+- **Uniform function call syntax:** `x.softmax(over: kpos)` would mean `softmax(x, over: kpos)`, so pipelines read left to right: `q.dot(k, over: d).softmax(over: kpos)`. Dots already mean "part of a unit" (`ship.height`) and `sim.dt`. Telling them apart by the parentheses (`a.b` is a part, `a.b(...)` is a call) seems workable.
+- **Making "which axis" part of the syntax**, since naming an axis is the most common thing array code does. Options so far:
+  - an `over` clause on any call: `softmax(scores) over kpos`
+  - axis-scoped blocks: `over kpos: ...`
+  - named index notation, where axes on the right but not on the left are summed away (like einsum with names). Attention would read like the math:
+    `scores[pos, kpos] = q[pos, d] * k[kpos, d]` and `out[pos, d] = weights[pos, kpos] * v[kpos, d]`.
+    Prior art: einops, Tensor Comprehensions, Dex.
+- **Custom infix operators:** value operators as sugar for functions (`infix a ** b like * = ...`), and statement operators as sugar for statements, which would let `<=>` move into a standard library written in BDSL.
 - `<=>` now exists: a spring pulls on whatever yields (whatever listens to its pressure) on both sides. Open: should stiffness, impedance and damping be first-class, rather than written as scale factors and response rules?
 - How long can a wake be before pressure has to be cut off (truncation, memory)?
 - How does lowering to fast kernels work while the semantics stay the same?

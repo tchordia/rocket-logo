@@ -359,6 +359,16 @@ test("'within' still reaches a weight that hasn't moved in a long time", () => {
   assert.equal(w.streams().find((s) => s.name === "w")!.pressure, 1);
 });
 
+test("clamp passes pressure when a value sits exactly at its limit", () => {
+  const w = World.fromSource(`
+    yielding stream x = 0
+    y = clamp(x, 0, 1)
+    x <= -y within 1
+  `);
+  w.run(1);
+  assert.equal(w.streams().find((s) => s.name === "x")!.pressure, -1);
+});
+
 test("pressure flows back through nudges", () => {
   const w = World.fromSource(`
     yielding stream push = 2
@@ -439,6 +449,23 @@ test("two rockets from one unit both come to rest", () => {
     const speeds = w.watches().find((s) => s.label === `${who}: touchdown speed`)!.values;
     assert.ok(speeds.length >= 3 && speeds.every((v) => v < 0.1), `${who}: ${speeds}`);
   }
+});
+
+test("plug-in controllers: either one lands the same lander", () => {
+  const src = example("plugged-in.bdsl");
+  const springs = World.fromSource(src, { seed: 1 });
+  springs.run(20000);
+  const s = springs.watches().find((w) => w.label === "touchdown speed")!.values;
+  assert.ok(s.length >= 5 && s.every((v) => v < 0.1), `springs: ${s}`);
+
+  const swapped = src
+    .replace("\nbrain = springs(", "\n// brain = springs(")
+    .replace("\n// brain = learner(", "\nbrain = learner(");
+  assert.notEqual(swapped, src);
+  const learner = World.fromSource(swapped, { seed: 1 });
+  learner.run(200000);
+  const l = learner.watches().find((w) => w.label === "touchdown speed")!.values;
+  assert.ok(l.length > 65 && Math.max(...l.slice(62)) < 1, `learner alone: ${l.slice(62)}`);
 });
 
 test("the solver rocket settles on the suicide-burn height", () => {

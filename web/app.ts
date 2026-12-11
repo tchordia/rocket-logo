@@ -12,6 +12,7 @@ import { drawChart, fmt, WorldRenderer } from "./render.ts";
 import oneStream from "../examples/one-stream.bdsl";
 import rocketAdaptive from "../examples/rocket-adaptive.bdsl";
 import twoRockets from "../examples/two-rockets.bdsl";
+import pluggedIn from "../examples/plugged-in.bdsl";
 import rocketSolver from "../examples/rocket-solver.bdsl";
 import rocketSpring from "../examples/rocket-spring.bdsl";
 import rocket from "../examples/rocket.bdsl";
@@ -22,6 +23,7 @@ const EXAMPLES: { id: string; title: string; source: string }[] = [
   { id: "rocket-adaptive", title: "rocket · reflex + pilot", source: rocketAdaptive },
   { id: "rocket-solver", title: "rocket · solver", source: rocketSolver },
   { id: "two-rockets", title: "two rockets (units)", source: twoRockets },
+  { id: "plugged-in", title: "plug-in controllers", source: pluggedIn },
   { id: "one-stream", title: "one stream", source: oneStream },
 ];
 

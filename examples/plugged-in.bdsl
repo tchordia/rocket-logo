@@ -1,0 +1,78 @@
+// One rocket, two controllers you can plug in.
+//
+// The lander doesn't know what drives its throttle, and neither controller
+// knows it's flying a rocket. They meet at plain streams, the wires:
+// `throttle` (the controller drives it, the lander reads it) and the
+// lander's height and velocity (the controller senses them). Feedback in a
+// controller still pushes back through the lander's physics: pressure
+// doesn't care about unit boundaries.
+//
+// Things to try:
+//   - swap the controller: comment out `brain = springs(...)` and uncomment
+//     `brain = learner(...)`. Nothing else changes.
+//   - plug in both at once: what does the error say, and why?
+//   - add a second lander with its own wire and its own controller
+
+clock sim every 0.02 seconds
+
+// ── a rocket ──────────────────────────────────────────────────
+unit lander(start, throttle) on c
+  stream height   = start
+  stream velocity = 0
+  velocity +<~ -9.8 * c.dt
+  velocity +<~ 25 * throttle * c.dt
+  height   <~ height + velocity * c.dt
+
+  draw pad(x: 0, y: 0, width: 16)
+  draw spring(x1: 0, y1: 0, x2: 0, y2: height, tension: height / 20)
+  draw rocket(x: 0, y: height, flame: throttle, size: 14)
+end
+
+// ── controller 1: springs, no memory but a slow trim ──────────
+// It yields at its *clamped* output, then copies that onto the wire:
+// if it yielded before the clamp, a clamp stuck at 0 would block all
+// pressure, and the controller would go deaf.
+unit springs(stiffness, height, speed, throttle) on c
+  yielding stream out = 0
+  stream trim = 0
+  out      <~ clamp(trim - 0.3 * pressure(out), 0, 1)
+  trim     <~ trim - 0.005 * pressure(out)
+  throttle <~ out
+
+  height / stiffness <=> 0 within 2 seconds
+  speed / 10         <=> 0 within 2 seconds
+end
+
+// ── controller 2: a pilot that learns, with a fading reflex ────
+unit learner(height, speed, throttle, attempts) on c
+  yielding stream w_height = 0
+  yielding stream w_speed  = 0
+  yielding stream bias     = 0
+  pilot = sigmoid(w_height * height / 100 + w_speed * speed / 10 + bias)
+  w_height, w_speed, bias <~ self - 0.002 * pressure(self)
+
+  yielding stream reflex = 0
+  reflex   <~ -0.3 * max(0, 1 - attempts / 60) * pressure(reflex)
+  throttle <~ clamp(pilot + reflex, 0, 1)
+
+  height / 20 <=> 0 within 2 seconds
+  speed / 10  <=> 0 within 2 seconds
+end
+
+// ── the wiring ────────────────────────────────────────────────
+stream throttle = 0                       // the wire between them
+
+ship  = lander(100, throttle) on sim
+brain = springs(20, ship.height, ship.velocity, throttle) on sim
+// brain = learner(ship.height, ship.velocity, throttle, landed) on sim
+
+// ── the hand: once it's down, start again ─────────────────────
+clock landed when ship.height < 0.1
+ship.height   <~ 40 + 120 * random() on landed
+ship.velocity <~ -25 * random() on landed
+
+draw camera(y: 80, size: 190)
+draw ground(y: 0)
+watch ship.height
+watch throttle
+watch abs(ship.velocity) on landed as "touchdown speed"

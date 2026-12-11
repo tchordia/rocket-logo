@@ -577,7 +577,9 @@ class Compiler {
     if (e.callee === "clamp") {
       arity(3);
       const [x, lo, hi] = args;
-      return (ctx) => d.max(lo(ctx), d.min(hi(ctx), x(ctx)));
+      // On a tie, the value itself wins, so pressure still flows when x sits
+      // exactly at a limit (a stream starting at 0 under clamp(x, 0, 1)).
+      return (ctx) => d.max(d.min(x(ctx), hi(ctx)), lo(ctx));
     }
     const builtins = [...Object.keys(d.SMOOTH), ...Object.keys(BINARY_FNS), "clamp", "pressure", "random"];
     throw new BdslError(`unknown function '${e.callee}'. Built-ins: ${builtins.join(", ")}`, e.pos);

@@ -1,0 +1,54 @@
+// Two rockets from one unit.
+//
+// `lander` is written once. Each use makes a fresh rocket with its own
+// streams (eager.height, patient.height, ...), and its user says which clock
+// it runs on. The two differ only in how stiff their height spring is.
+//
+// Things to try:
+//   - add a third lander
+//   - make eager much stiffer (12): it crashes, and its trim runs away to
+//     huge values. Why does the trim keep going when the throttle can't?
+//   - add a wind nudge inside the unit:  velocity +<~ wind * c.dt
+//     with `stream wind = 0` and `wind <~ 3 * sin(sim / 50)` outside it
+//   - run patient on a slower clock (clock slow every 3 sim): it lands
+//     the same way, because the unit only talks about time through c.dt
+
+clock sim every 0.02 seconds
+gravity = 9.8
+max_thrust = 25
+
+// Plain math, with a name. A spring is just feedback with this shape.
+spring_energy(gap) = gap^2 / 2
+
+unit lander(x, stiffness) on c
+  yielding stream throttle = 0
+  stream trim = 0
+  throttle <~ clamp(trim - 0.3 * pressure(throttle), 0, 1)
+  trim     <~ trim - 0.005 * pressure(throttle)
+
+  stream height   = 100
+  stream velocity = 0
+  // Each effect on velocity is its own nudge; they add up.
+  velocity +<~ -gravity * c.dt
+  velocity +<~ max_thrust * throttle * c.dt
+  height   <~ height + velocity * c.dt
+
+  <= spring_energy(height / stiffness) within 2 seconds
+  <= spring_energy(velocity / 10) within 2 seconds
+
+  clock landed when height < 0.1
+  height   <~ 40 + 120 * random() on landed
+  velocity <~ 0 on landed
+
+  draw pad(x: x, y: 0, width: 16)
+  draw spring(x1: x, y1: 0, x2: x, y2: height, tension: height / stiffness)
+  draw rocket(x: x, y: height, flame: throttle, size: 14)
+  watch height
+  watch abs(velocity) on landed as "touchdown speed"
+end
+
+draw camera(y: 80, size: 190)
+draw ground(y: 0)
+
+eager   = lander(-40, 20) on sim     // a stiffer spring: comes down sooner
+patient = lander(40, 50) on sim      // a soft spring: takes its time

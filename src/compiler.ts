@@ -1,6 +1,8 @@
 import { BdslError, type Expr, type Pos, type Ref, type Stmt, type Within } from "./ast.ts";
 import * as d from "./diff.ts";
+import { BUILTIN_FUNCTIONS, inlineFunctions } from "./functions.ts";
 import { parse } from "./parser.ts";
+import { expandUnits } from "./units.ts";
 
 /** What compiled code can ask of the running world. */
 export interface Ctx {
@@ -43,7 +45,10 @@ export interface DefineDef {
 }
 export interface RuleDef {
   stream: number;
-  fn: Fn;
+  /** `<~`: what the stream becomes (null: it stays where it is). */
+  fn: Fn | null;
+  /** `+<~`: nudges, all added on top. */
+  nudges: Fn[];
 }
 export interface FeedbackDef {
   targets: number[];
@@ -86,10 +91,12 @@ export const SHAPES: Record<string, Record<string, number>> = {
 };
 
 const CONSTANTS: Record<string, number> = { pi: Math.PI, e: Math.E };
+/** Built-in clocks of time, in seconds: `clock sim every 0.02 seconds`. */
+export const TIME_UNITS: Record<string, number> = { milliseconds: 0.001, seconds: 1, minutes: 60, hours: 3600 };
 const BINARY_FNS: Record<string, (a: d.V, b: d.V) => d.V> = { min: d.min, max: d.max };
 
 export function compile(source: string): Program {
-  return new Compiler(parse(source)).run();
+  return new Compiler(inlineFunctions(expandUnits(parse(source)))).run();
 }
 
 type Binding =
@@ -114,9 +121,12 @@ class Compiler {
     this.checkDefineCycles();
 
     const p = this.prog;
-    const bases = this.stmts.filter((s) => s.kind === "clock" && s.trigger.kind === "base");
+    const bases = p.clocks.filter((c) => c.kind === "base");
     if (bases.length > 1) {
-      throw new BdslError("there can only be one heartbeat for now. For a slower clock, use 'clock NAME every N heartbeat'", bases[1].pos);
+      throw new BdslError(
+        `there can only be one heartbeat for now ('${bases[0].name}'). For a slower clock, use 'clock ${bases[1].name} every N ${bases[0].name}'`,
+        this.names.get(bases[1].name)!.pos,
+      );
     }
     if (!p.clocks.some((c) => c.kind === "base")) {
       // Every program has a heartbeat. If none is named, it's called `tick`.
@@ -131,7 +141,7 @@ class Compiler {
 
     // Clocks first: how they count each other, and how long their ticks are.
     for (const s of this.stmts) {
-      if (s.kind !== "clock" || s.trigger.kind !== "every") continue;
+      if (s.kind !== "clock" || s.trigger.kind !== "every" || s.trigger.parent.name in TIME_UNITS) continue;
       const self = this.lookupClock({ name: s.name, pos: s.pos });
       p.clocks[self].parent = this.lookupClock(s.trigger.parent);
       if (this.dependsOn(p.clocks[self].parent, self)) {
@@ -169,11 +179,21 @@ class Compiler {
           const clock = s.clock ? this.lookupClock(s.clock) : heartbeat;
           for (const t of s.targets) {
             const stream = this.lookupStream(t);
-            if (p.rules[clock].some((r) => r.stream === stream)) {
-              throw new BdslError(`'${t.name}' already has a rule on clock '${p.clocks[clock].name}'`, t.pos);
-            }
+            let rule = p.rules[clock].find((r) => r.stream === stream);
+            if (!rule) p.rules[clock].push((rule = { stream, fn: null, nudges: [] }));
             const reads = new Set<number>();
-            p.rules[clock].push({ stream, fn: this.expr(s.expr, stream, false, reads) });
+            const fn = this.expr(s.expr, stream, false, reads);
+            if (s.nudge) {
+              rule.nudges.push(fn);
+              reads.add(stream); // a nudge adds to where the stream already is
+            } else if (rule.fn) {
+              throw new BdslError(
+                `'${t.name}' already has a '<~' rule on clock '${p.clocks[clock].name}'. To add effects together, use '+<~' (a nudge)`,
+                t.pos,
+              );
+            } else {
+              rule.fn = fn;
+            }
             this.ruleReads.set(stream, new Set([...(this.ruleReads.get(stream) ?? []), ...reads]));
           }
           break;
@@ -217,6 +237,8 @@ class Compiler {
           break;
         }
         case "define":
+        case "function":
+        case "unit":
           break;
       }
     }
@@ -272,15 +294,17 @@ class Compiler {
   /** `within` in heartbeats. */
   private within(w: Within | null): number | null {
     if (!w) return null;
-    if (!w.seconds) return w.amount;
+    if (w.unit === null) return w.amount;
+    const unit = TIME_UNITS[w.unit];
+    if (unit === undefined) throw new BdslError(`'${w.unit}' isn't a unit of time. Try: ${Object.keys(TIME_UNITS).join(", ")}`, w.pos);
     const dt = this.prog.clocks[this.heartbeat].dt;
     if (dt === null) {
       throw new BdslError(
-        `'within ${w.amount} seconds' needs to know how long a heartbeat is: 'clock ${this.prog.clocks[this.heartbeat].name} every 0.02 seconds'`,
+        `'within ${w.amount} ${w.unit}' needs to know how long a heartbeat is: 'clock ${this.prog.clocks[this.heartbeat].name} every 0.02 seconds'`,
         w.pos,
       );
     }
-    return Math.max(1, Math.round(w.amount / dt));
+    return Math.max(1, Math.round((w.amount * unit) / dt));
   }
 
   /** A stream that must be yielding to be used this way. */
@@ -295,7 +319,7 @@ class Compiler {
   // ── names ──────────────────────────────────────────────────────────────
 
   private bind(name: string, b: Binding, pos: Pos): void {
-    if (name === "self" || name in CONSTANTS || name in d.SMOOTH || name in BINARY_FNS || name === "pressure" || name === "random") {
+    if (name === "self" || name in CONSTANTS || name in TIME_UNITS || BUILTIN_FUNCTIONS.has(name)) {
       throw new BdslError(`'${name}' is a built-in name`, pos);
     }
     const prev = this.names.get(name);
@@ -308,14 +332,20 @@ class Compiler {
     for (const s of this.stmts) {
       if (s.kind === "clock") {
         this.bind(s.name, { kind: "clock", index: p.clocks.length }, s.pos);
+        const t = s.trigger;
+        // `every 0.02 seconds`: counting a clock of time makes the heartbeat.
+        const timed = t.kind === "every" && t.parent.name in TIME_UNITS;
+        if (t.kind === "every" && !timed && !Number.isInteger(t.n)) {
+          throw new BdslError(`'every' counts whole ticks of '${t.parent.name}'. Fractions only work with time, like '0.02 seconds'`, s.pos);
+        }
         p.clocks.push({
           name: s.name,
-          kind: s.trigger.kind,
-          every: s.trigger.kind === "every" ? s.trigger.n : 0,
+          kind: timed ? "base" : t.kind,
+          every: t.kind === "every" && !timed ? t.n : 0,
           parent: -1,
           cond: null,
           crossing: null,
-          dt: s.trigger.kind === "base" ? s.trigger.dt : null,
+          dt: timed && t.kind === "every" ? t.n * TIME_UNITS[t.parent.name] : null,
         });
       } else if (s.kind === "stream") {
         this.bind(s.name, { kind: "stream", index: p.streams.length }, s.pos);
@@ -339,6 +369,9 @@ class Compiler {
     return b.index;
   }
   private lookupClock(ref: Ref): number {
+    if (ref.name in TIME_UNITS) {
+      throw new BdslError(`'${ref.name}' is time itself, not a clock that ticks. Make one: 'clock sim every 0.02 ${ref.name}'`, ref.pos);
+    }
     const b = this.lookup(ref);
     if (b.kind !== "clock") throw new BdslError(`'${ref.name}' is a ${b.kind}, not a clock`, ref.pos);
     return b.index;
@@ -410,6 +443,15 @@ class Compiler {
           const c = d.constant(CONSTANTS[e.name]);
           return () => c;
         }
+        if (e.name.endsWith(".dt") && this.names.get(e.name.slice(0, -3))?.kind === "clock") {
+          const c = this.prog.clocks[this.names.get(e.name.slice(0, -3))!.index];
+          if (c.dt === null) {
+            const hint = c.kind === "when" ? "events don't tick regularly" : `declare 'clock ${c.name} every 0.02 seconds'`;
+            throw new BdslError(`'${c.name}' has no tick length: ${hint}`, e.pos);
+          }
+          const dt = d.constant(c.dt);
+          return () => dt;
+        }
         const b = this.lookup(e);
         if (b.kind === "stream") {
           reads?.add(b.index);
@@ -420,20 +462,6 @@ class Compiler {
           return (ctx) => ctx.define(b.index);
         }
         return (ctx) => d.constant(ctx.clockCount(b.index));
-      }
-      case "member": {
-        const b = this.lookup(e.object);
-        if (b.kind !== "clock" || e.field !== "dt") {
-          throw new BdslError(`'${e.object.name}.${e.field}' isn't something BDSL knows. Clocks have '.dt' (seconds per tick)`, e.pos);
-        }
-        const dt = this.prog.clocks[b.index].dt;
-        if (dt === null) {
-          const c = this.prog.clocks[b.index];
-          const hint = c.kind === "when" ? "events don't tick regularly" : `declare 'clock ${c.name} every 0.02 seconds'`;
-          throw new BdslError(`'${c.name}' has no tick length: ${hint}`, e.pos);
-        }
-        const c = d.constant(dt);
-        return () => c;
       }
       case "neg": {
         const a = recur(e.arg);
@@ -564,7 +592,6 @@ function walk(e: Expr, visit: (n: Extract<Expr, { kind: "name" }>) => void): voi
     case "neg":
       walk(e.arg, visit);
       return;
-    case "member":
     case "num":
       return;
     case "binary":
@@ -593,7 +620,5 @@ export function exprText(e: Expr): string {
     }
     case "call":
       return `${e.callee}(${e.args.map(exprText).join(", ")})`;
-    case "member":
-      return `${e.object.name}.${e.field}`;
   }
 }

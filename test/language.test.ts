@@ -70,7 +70,7 @@ test("rejects definitions that loop through themselves", () => {
 });
 
 test("rejects two rules for one stream on one clock", () => {
-  assert.match(compileError("stream x = 0\nx <~ 1\nx <~ 2").message, /already has a rule/);
+  assert.match(compileError("stream x = 0\nx <~ 1\nx <~ 2").message, /already has a '<~' rule.*'\+<~'/);
 });
 
 test("'self' is only meaningful in rules", () => {
@@ -314,6 +314,131 @@ test("'within N seconds' is measured in heartbeats of the clock", () => {
   b.run(20);
   assert.deepEqual(a.streams(), b.streams());
   assert.match(compileError("yielding stream u = 0\nu <~ u - pressure(u)\nu <=> 1 within 2 seconds").message, /how long a heartbeat is/);
+});
+
+// ── functions, nudges, units ────────────────────────────────────────────
+
+test("functions are plain math with names", () => {
+  const w = World.fromSource(`
+    sq(x) = x * x
+    hyp(a, b) = sqrt(sq(a) + sq(b))
+    stream s = 3
+    h = hyp(s, 4)
+  `);
+  assert.equal(w.get("h"), 5);
+  assert.match(compileError("f(x) = f(x) + 1\ny = f(2)").message, /calls itself/);
+  assert.match(compileError("f(x) = x\ny = f(1, 2)").message, /takes 1 argument/);
+  assert.match(compileError("sigmoid(x) = x").message, /built-in/);
+});
+
+test("nudges add up, on top of a rule or on their own", () => {
+  const w = World.fromSource(`
+    stream v = 10
+    v +<~ 1
+    v +<~ -3
+    stream x = 0
+    x <~ 100
+    x +<~ 5
+  `);
+  w.run(2);
+  assert.equal(w.get("v"), 6);
+  assert.equal(w.get("x"), 105);
+});
+
+test("'within' still reaches a weight that hasn't moved in a long time", () => {
+  // w only moves on `done`, every 50 heartbeats. Pressure within 1
+  // heartbeat must still reach it: it was used in the latest step.
+  const w = World.fromSource(`
+    yielding stream w = 1
+    stream x = 0
+    x <~ x + w
+    clock done every 50 tick
+    w <= x on done within 1
+  `);
+  w.run(50);
+  assert.equal(w.streams().find((s) => s.name === "w")!.pressure, 1);
+});
+
+test("pressure flows back through nudges", () => {
+  const w = World.fromSource(`
+    yielding stream push = 2
+    stream x = 0
+    x +<~ push
+    x +<~ 1
+    push <= x^2 / 2 within 1
+  `);
+  w.run(4);
+  // push never moves, so its pressure builds up over all 4 measurements:
+  // x was 0, 3, 6, 9, and each time push had been used once within reach.
+  assert.equal(w.streams().find((s) => s.name === "push")!.pressure, 0 + 3 + 6 + 9);
+});
+
+test("time units are built-in clocks", () => {
+  const w = World.fromSource("clock sim every 0.5 minutes\nx = sim.dt");
+  assert.equal(w.get("x"), 30);
+  assert.match(compileError("clock sim every 0.5 sim2\nclock sim2").message, /whole ticks/);
+  assert.match(compileError("stream x = 0\nx <~ 1 on seconds").message, /time itself/);
+});
+
+const twoCounters = `
+  clock sim every 0.1 seconds
+  unit counter(step) on c
+    stream n = 0
+    n <~ n + step * c.dt
+  end
+  a = counter(1) on sim
+  b = counter(10) on sim
+`;
+
+test("units make independent instances, named by their user", () => {
+  const w = World.fromSource(twoCounters);
+  w.run(10);
+  assert.ok(Math.abs(w.get("a.n") - 1) < 1e-12);
+  assert.ok(Math.abs(w.get("b.n") - 10) < 1e-12);
+});
+
+test("a unit needs to be told its clock", () => {
+  assert.match(compileError(twoCounters.replace("counter(1) on sim", "counter(1)")).message, /runs on a clock/);
+  assert.match(compileError("unit k(x)\n  stream y = 0\n  y <~ x\nend\na = k(1)").message, /has none/);
+});
+
+test("units can be given streams by name, and nest", () => {
+  const w = World.fromSource(`
+    stream total = 0
+    unit adder(into, amount) on c
+      into +<~ amount
+    end
+    unit pair(amount) on c
+      first = adder(total, amount) on c
+      second = adder(total, amount * 2) on c
+    end
+    p = pair(1) on tick
+  `);
+  w.run(5);
+  assert.equal(w.get("total"), 15);
+});
+
+test("feedback inside a unit pushes on that instance only", () => {
+  const w = World.fromSource(`
+    unit settle(goal) on c
+      yielding stream x = 0
+      x <~ x - 0.2 * pressure(x)
+      x <=> goal
+    end
+    a = settle(3) on tick
+    b = settle(-2) on tick
+  `);
+  w.run(200);
+  assert.ok(Math.abs(w.get("a.x") - 3) < 1e-6 && Math.abs(w.get("b.x") + 2) < 1e-6);
+});
+
+test("two rockets from one unit both come to rest", () => {
+  const w = World.fromSource(example("two-rockets.bdsl"), { seed: 1 });
+  w.run(40000);
+  for (const who of ["eager", "patient"]) {
+    const speeds = w.watches().find((s) => s.label === `${who}: touchdown speed`)!.values;
+    assert.ok(speeds.length >= 3 && speeds.every((v) => v < 0.1), `${who}: ${speeds}`);
+  }
 });
 
 test("the solver rocket settles on the suicide-burn height", () => {

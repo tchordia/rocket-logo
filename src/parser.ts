@@ -3,21 +3,32 @@ import { lex, type Token, type TokenKind } from "./lexer.ts";
 
 // Grammar (one statement per line):
 //
-//   clock NAME [every DT seconds]       the heartbeat (DT seconds per tick)
-//   clock NAME every N OTHER            ticks once every N ticks of OTHER
+//   clock NAME                          the heartbeat, with no length
+//   clock NAME every N OTHER            ticks once every N ticks of OTHER;
+//                                       `every 0.02 seconds` is the heartbeat
+//                                       (time units are built-in clocks)
 //   clock NAME when COND                an event: ticks whenever COND holds
 //   [yielding] stream NAME = EXPR       a stream and its starting value;
 //                                       yielding streams give way to pressure
 //   NAME = EXPR                         a definition, recomputed when read
+//   NAME(A, B) = EXPR                   a function (plain math)
 //   A, B <~ EXPR [on CLOCK]             how streams move when CLOCK ticks
+//   A, B +<~ EXPR [on CLOCK]            a nudge: added to the stream's move
 //   [A, B] <= EXPR [on C] [within N]    feedback: pressure into A and B, or
 //                                       (no names) into whatever yields upstream
 //   EXPR <=> EXPR [on C] [within N]     a spring: <= (left - right)^2 / 2
 //                                       (N is heartbeats, or "N seconds")
 //   draw SHAPE(arg: EXPR, ...)          map stream values to the picture
 //   watch EXPR [on CLOCK] [as "label"]  chart a value over time
+//
+//   unit NAME(A, B) [on C]              a reusable bundle of streams, rules
+//     ...statements...                  and feedback; C is the clock it runs
+//   end                                 on, chosen by whoever uses it:
+//   NAME = UNIT(ARGS) [on CLOCK]        an instance; its parts are NAME.part
 
-const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as", "within", "yielding", "seconds"]);
+const KEYWORDS = new Set([
+  "clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as", "within", "yielding", "unit", "end",
+]);
 
 export function parse(source: string): Stmt[] {
   return new Parser(lex(source)).program();
@@ -48,10 +59,21 @@ class Parser {
     if (t.kind !== kind) throw new BdslError(`expected ${what ?? `'${kind}'`} but found ${describe(t)}`, t.pos);
     return this.next();
   }
+  /** A plain name. */
   private name(what: string): Ref {
     const t = this.expect("ident", what);
     if (KEYWORDS.has(t.text)) throw new BdslError(`'${t.text}' is a keyword and can't be used as ${what}`, t.pos);
     return { name: t.text, pos: t.pos };
+  }
+  /** A name that may reach into a unit: `left.height`, `sim.dt`. */
+  private dotted(what: string): Ref {
+    const first = this.name(what);
+    let name = first.name;
+    while (this.at(".") && this.peek(1).kind === "ident") {
+      this.next();
+      name += "." + this.next().text;
+    }
+    return { name, pos: first.pos };
   }
   private endOfStatement(): void {
     if (this.at("eof")) return;
@@ -62,26 +84,37 @@ class Parser {
   }
 
   program(): Stmt[] {
+    const out = this.statements(false);
+    if (!this.at("eof")) throw new BdslError("'end' without a 'unit' to close", this.peek().pos);
+    return out;
+  }
+
+  /** Statements up to the end of the program, or up to `end` inside a unit. */
+  private statements(inUnit: boolean): Stmt[] {
     const out: Stmt[] = [];
-    while (!this.at("eof")) {
+    while (!this.at("eof") && !this.atKeyword("end")) {
       if (this.at("newline")) {
         this.next();
         continue;
       }
-      out.push(this.statement());
+      out.push(this.statement(inUnit));
       this.endOfStatement();
     }
     return out;
   }
 
-  private statement(): Stmt {
+  private statement(inUnit: boolean): Stmt {
     const t = this.peek();
-    if (this.springAhead()) {
+    if (this.lineHas("<=>")) {
       const left = this.expr(false);
       this.expect("<=>", "'<=>'");
       const right = this.expr(false);
       const { clock, within } = this.feedbackOptions();
       return { kind: "spring", left, right, clock, within, pos: t.pos };
+    }
+    if (this.atKeyword("unit")) {
+      if (inUnit) throw new BdslError("units can't be defined inside units (but can be used there)", t.pos);
+      return this.unitDecl();
     }
     if (this.atKeyword("clock")) return this.clockDecl();
     if (this.atKeyword("stream") || this.atKeyword("yielding")) {
@@ -118,46 +151,77 @@ class Parser {
       if (this.peek(1).kind === "=") {
         const name = this.name("a name");
         this.next();
-        return { kind: "define", name: name.name, expr: this.expr(false), pos: t.pos };
+        const expr = this.expr(false);
+        return { kind: "define", name: name.name, expr, clock: this.onClock(), pos: t.pos };
       }
-      const targets = [this.name("a stream name")];
+      if (this.peek(1).kind === "(") return this.functionDecl();
+      const targets = [this.dotted("a stream name")];
       while (this.at(",")) {
         this.next();
-        targets.push(this.name("a stream name"));
+        targets.push(this.dotted("a stream name"));
       }
       const op = this.peek();
-      if (op.kind === "<~" || op.kind === "<=") {
+      if (op.kind === "<~" || op.kind === "+<~" || op.kind === "<=") {
         this.next();
         const expr = this.expr(false);
-        if (op.kind === "<~") return { kind: "rule", targets, expr, clock: this.onClock(), pos: t.pos };
+        if (op.kind !== "<=") return { kind: "rule", targets, expr, clock: this.onClock(), nudge: op.kind === "+<~", pos: t.pos };
         const { clock, within } = this.feedbackOptions();
         return { kind: "feedback", targets, expr, clock, within, pos: t.pos };
       }
       throw new BdslError(
-        `expected '<~' (a rule), '<=' (feedback) or '=' (a definition) after '${targets.map((r) => r.name).join(", ")}', found ${describe(op)}`,
+        `expected '<~' (a rule), '+<~' (a nudge), '<=' (feedback) or '=' (a definition) after '${targets.map((r) => r.name).join(", ")}', found ${describe(op)}`,
         op.pos,
       );
     }
     throw new BdslError(`unexpected ${describe(t)} at start of statement`, t.pos);
   }
 
+  private params(): Ref[] {
+    this.expect("(", "'('");
+    const out: Ref[] = [];
+    while (!this.at(")")) {
+      out.push(this.name("a parameter name"));
+      if (!this.at(")")) this.expect(",", "',' or ')'");
+    }
+    this.next();
+    return out;
+  }
+
+  private functionDecl(): Stmt {
+    const name = this.name("a function name");
+    const params = this.params();
+    if (!this.at("=")) {
+      throw new BdslError(`a line can't start with a call. To define a function, write '${name.name}(${params.map((p) => p.name).join(", ")}) = ...'`, this.peek().pos);
+    }
+    this.next();
+    return { kind: "function", name: name.name, params, body: this.expr(false), pos: name.pos };
+  }
+
+  private unitDecl(): Stmt {
+    const start = this.next();
+    const name = this.name("a unit name");
+    const params = this.params();
+    let clockParam: Ref | null = null;
+    if (this.atKeyword("on")) {
+      this.next();
+      clockParam = this.name("a name for the unit's clock");
+    }
+    const body = this.statements(true);
+    if (!this.atKeyword("end")) throw new BdslError(`unit '${name.name}' needs an 'end'`, start.pos);
+    this.next();
+    return { kind: "unit", name: name.name, params, clockParam, body, pos: start.pos };
+  }
+
   private clockDecl(): Stmt {
     const start = this.next();
     const name = this.name("a clock name");
-    let trigger: ClockTrigger = { kind: "base", dt: null };
-    if (this.atKeyword("every") && this.peek(2).kind === "ident" && this.peek(2).text === "seconds") {
-      this.next();
-      const n = this.expect("num", "a number of seconds");
-      this.next();
-      const dt = Number(n.text);
-      if (!(dt > 0)) throw new BdslError("a clock's tick must last more than 0 seconds", n.pos);
-      trigger = { kind: "base", dt };
-    } else if (this.atKeyword("every")) {
+    let trigger: ClockTrigger = { kind: "base" };
+    if (this.atKeyword("every")) {
       this.next();
       const n = this.expect("num", "a number of ticks");
       const count = Number(n.text);
-      if (!Number.isInteger(count) || count < 1) throw new BdslError("'every' needs a whole number of at least 1", n.pos);
-      trigger = { kind: "every", n: count, parent: this.name("a clock name") };
+      if (!(count > 0)) throw new BdslError("'every' needs a number above 0", n.pos);
+      trigger = { kind: "every", n: count, parent: this.name("a clock, or a time unit like 'seconds'") };
     } else if (this.atKeyword("when")) {
       this.next();
       trigger = { kind: "when", cond: this.expr(true) };
@@ -180,17 +244,17 @@ class Parser {
     return { kind: "draw", shape: shape.name, args, pos: start.pos };
   }
 
-  /** Is there a `<=>` before the end of this line? */
-  private springAhead(): boolean {
+  /** Does this line contain the given token (outside nothing: lines are flat)? */
+  private lineHas(kind: TokenKind): boolean {
     for (let k = this.i; k < this.tokens.length; k++) {
-      const kind = this.tokens[k].kind;
-      if (kind === "<=>") return true;
-      if (kind === "newline" || kind === "eof") return false;
+      const t = this.tokens[k].kind;
+      if (t === kind) return true;
+      if (t === "newline" || t === "eof") return false;
     }
     return false;
   }
 
-  /** `[on CLOCK] [within N]`, in either order. */
+  /** `[on CLOCK] [within N [unit]]`, in either order. */
   private feedbackOptions(): { clock: Ref | null; within: Within | null } {
     let clock: Ref | null = null;
     let within: Within | null = null;
@@ -198,14 +262,14 @@ class Parser {
       if (!clock && this.atKeyword("on")) clock = this.onClock();
       else if (within === null && this.atKeyword("within")) {
         this.next();
-        const n = this.expect("num", "a number of heartbeats or seconds");
+        const n = this.expect("num", "a number of heartbeats, or of seconds");
         const amount = Number(n.text);
-        const seconds = this.atKeyword("seconds");
-        if (seconds) this.next();
-        if (!(amount > 0) || (!seconds && !Number.isInteger(amount))) {
-          throw new BdslError("'within' needs a whole number of heartbeats, or a number of seconds", n.pos);
+        let unit: string | null = null;
+        if (this.at("ident") && !KEYWORDS.has(this.peek().text)) unit = this.next().text;
+        if (!(amount > 0) || (unit === null && !Number.isInteger(amount))) {
+          throw new BdslError("'within' needs a whole number of heartbeats, or an amount of time like '2 seconds'", n.pos);
         }
-        within = { amount, seconds, pos: n.pos };
+        within = { amount, unit, pos: n.pos };
       } else return { clock, within };
     }
   }
@@ -213,7 +277,7 @@ class Parser {
   private onClock(): Ref | null {
     if (!this.atKeyword("on")) return null;
     this.next();
-    return this.name("a clock name");
+    return this.dotted("a clock name");
   }
 
   // Expressions. Comparisons and and/or are only allowed in event conditions
@@ -292,12 +356,7 @@ class Parser {
       return inner;
     }
     if (t.kind === "ident") {
-      const ref = this.name("a value");
-      if (this.at(".")) {
-        this.next();
-        const field = this.expect("ident", "a field name, like 'dt'");
-        return { kind: "member", object: ref, field: field.text, pos: ref.pos };
-      }
+      const ref = this.dotted("a value");
       if (this.at("(")) {
         this.next();
         const args: Expr[] = [];

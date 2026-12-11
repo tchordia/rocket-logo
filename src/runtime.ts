@@ -63,6 +63,8 @@ export class World implements Ctx {
   /** While an event ticks: how far through the heartbeat it happened. */
   private at: d.V | null = null;
   private inEvents = false;
+  /** The heartbeat in which streams last moved. */
+  private lastMove = 0;
   private atCache: (d.V | null)[] = [];
   private pressures: number[];
   private lastPressures: number[];
@@ -177,17 +179,22 @@ export class World implements Ctx {
     });
     for (const f of p.feedback[clock]) {
       const loss = f.fn(this);
-      // Feedback now sees values from the last heartbeat, which were made
-      // from values one heartbeat older: that's 1 heartbeat back.
-      const cutoff = f.within === null ? -Infinity : this.step - f.within - 1;
+      // Follow history back `within` heartbeats, counting from the newest
+      // values (made this heartbeat if streams already moved, else the last).
+      const cutoff = f.within === null ? -Infinity : this.lastMove - f.within + 1;
       const push = d.backward(loss, f.targets, cutoff);
       f.targets.forEach((t, k) => (this.pressures[t] += push[k]));
     }
 
     // b. move: compute every next value from current values, then commit
     const rules = p.rules[clock];
-    const next = rules.map((r) => r.fn(this));
+    const next = rules.map((r) => {
+      let v = r.fn ? r.fn(this) : this.value(r.stream);
+      for (const n of r.nudges) v = d.add(v, n(this));
+      return v;
+    });
     this.enterMoment(null);
+    if (rules.length) this.lastMove = this.step;
     rules.forEach((r, k) => {
       this.values[r.stream] = this.own(r.stream, next[k]);
       // A stream an event just set has no "between" any more.

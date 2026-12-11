@@ -37,10 +37,41 @@
     @media (max-width: 860px) { main { grid-template-columns: 1fr; grid-auto-rows: minmax(360px, auto); } }
 
     .editor { display: grid; grid-template-rows: 1fr auto; border-right: 1px solid var(--line); min-height: 0; }
-    .code { display: grid; grid-template-columns: auto 1fr; min-height: 0; overflow: hidden; }
-    .gutter, textarea { font: 13px/1.5 var(--mono); padding: 12px 10px; margin: 0; }
-    .gutter { color: #4a5263; text-align: right; user-select: none; overflow: hidden; white-space: pre; background: var(--bg); }
-    textarea { resize: none; border: 0; outline: none; background: var(--bg); color: var(--text); tab-size: 2; white-space: pre; overflow: auto; }
+    .editor { grid-template-rows: auto 1fr auto; }
+    .tabs { display: flex; align-items: stretch; gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+    .tab { display: flex; align-items: center; gap: 6px; padding: 7px 10px 7px 12px; background: var(--panel); color: var(--muted); font-size: 13px; cursor: pointer; white-space: nowrap; border: 0; border-radius: 0; }
+    .tab:hover { color: var(--text); }
+    .tab.active { background: var(--bg); color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
+    .tab .x { opacity: 0.5; padding: 0 2px; border-radius: 3px; }
+    .tab .x:hover { opacity: 1; background: var(--line); }
+    .tab input { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--muted); border-radius: 3px; width: 16ch; padding: 0 4px; }
+    .tab-actions { display: flex; gap: 1px; margin-left: auto; position: sticky; right: 0; flex-shrink: 0; }
+    .tab-actions button { white-space: nowrap; }
+    .tab-actions button { border: 0; border-radius: 0; background: var(--panel); color: var(--muted); font-size: 12px; padding: 7px 10px; }
+    .tab-actions button:hover { color: var(--text); }
+    .code { display: grid; grid-template-columns: auto 1fr; min-height: 0; overflow: hidden; background: var(--bg); }
+    .gutter, .layer { font: 13px/1.5 var(--mono); padding: 12px 10px; margin: 0; tab-size: 2; white-space: pre; }
+    .gutter { color: #4a5263; text-align: right; user-select: none; overflow: hidden; }
+    .stack { position: relative; min-height: 0; min-width: 0; }
+    .layer { position: absolute; inset: 0; border: 0; overflow: auto; }
+    pre.layer { overflow: hidden; pointer-events: none; color: var(--text); }
+    textarea.layer { resize: none; outline: none; background: transparent; color: transparent; caret-color: var(--text); }
+    textarea.layer::selection { background: rgba(108,196,255,0.25); color: transparent; }
+    /* syntax */
+    .hl .c { color: #5d6b7e; font-style: italic; }
+    .hl .k { color: #c792ea; }
+    .hl .fwd { color: #6cc4ff; font-weight: 700; }
+    .hl .back { color: #ffb547; font-weight: 700; }
+    .hl .n { color: #b5e08a; }
+    .hl .s { color: #e6d58a; }
+    .hl .b { color: #6fd6c6; }
+    .hl .sh { color: #6fd6c6; }
+    .hl .st { color: #f2f4f8; font-weight: 600; }
+    .hl .cl { color: #ff8fb8; }
+    .hl .df { color: #a9b4c8; }
+    .hl .err-line { display: inline-block; min-width: 100%; background: rgba(255,107,107,0.16); }
+    .legend { display: flex; gap: 14px; flex-wrap: wrap; padding: 5px 12px; font: 11px var(--mono); color: var(--muted); border-top: 1px solid var(--line); background: var(--panel); }
+    .legend b { font-weight: 600; }
     .error { font: 12px/1.4 var(--mono); padding: 8px 12px; background: #2a1517; color: var(--bad); border-top: 1px solid #4a2226; }
     .error:empty { display: none; }
 
@@ -68,7 +99,6 @@
 <body>
   <header>
     <h1>B<span>D</span>SL</h1>
-    <select id="example" aria-label="Example program"></select>
     <button id="run" class="primary" title="Ctrl/⌘ + Enter">Run</button>
     <button id="pause">Pause</button>
     <button id="step" title="Advance one heartbeat">Step</button>
@@ -77,11 +107,21 @@
   </header>
   <main>
     <section class="editor">
+      <nav class="tabs" id="tabs" aria-label="Programs"></nav>
       <div class="code">
         <div class="gutter" id="gutter"></div>
-        <textarea id="source" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Program source"></textarea>
+        <div class="stack">
+          <pre class="layer hl" id="highlight" aria-hidden="true"></pre>
+          <textarea class="layer" id="source" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Program source"></textarea>
+        </div>
       </div>
-      <div class="error" id="error"></div>
+      <div>
+        <div class="error" id="error"></div>
+        <div class="legend hl">
+          <span><b class="st">stream</b></span><span><b class="cl">clock</b></span><span><b class="df">definition</b></span>
+          <span><b class="fwd">&lt;~</b> causes forward</span><span><b class="back">&lt;=</b> pressure back</span>
+        </div>
+      </div>
     </section>
     <section class="view">
       <div class="world"><canvas id="world"></canvas></div>

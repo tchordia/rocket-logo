@@ -11,6 +11,14 @@ npm test
 npm run bdsl -- run examples/rocket.bdsl --steps 400000   # headless
 ```
 
+The playground has a tab per program. **+ duplicate** copies the current tab so you can try a different wiring next to the original, and each tab keeps its own running world. Highlighting colors the wiring: streams, clocks, definitions, `<~` (causes flowing forward) and `<=` (pressure flowing back).
+
+### Examples
+
+- `one-stream.bdsl`: rung 1. One number, one piece of feedback.
+- `rocket.bdsl`: a **learner**. A three-weight pilot learns, over hundreds of noisy attempts, to land from any height.
+- `rocket-spring.bdsl`: the same rocket wired as a **spring**. One unknown (when to light the engine) sits on one spring ("come to rest at the ground") and settles onto the answer like a damped mass. Swap in a Newton step and it solves in one attempt.
+
 ## The seed language
 
 ```text

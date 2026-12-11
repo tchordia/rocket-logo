@@ -1,22 +1,38 @@
 // The playground: edit a program, run it, watch it act and learn.
+//
+// Each tab is a program with its own running world. Switching tabs pauses
+// one world and resumes the other where it left off, so two wirings of the
+// same idea can be compared side by side.
 
 import { BdslError } from "../src/ast.ts";
 import { compile } from "../src/compiler.ts";
 import { World } from "../src/runtime.ts";
+import { highlight } from "./highlight.ts";
 import { drawChart, fmt, WorldRenderer } from "./render.ts";
 import oneStream from "../examples/one-stream.bdsl";
+import rocketSpring from "../examples/rocket-spring.bdsl";
 import rocket from "../examples/rocket.bdsl";
 
-const EXAMPLES: Record<string, string> = {
-  "rocket.bdsl": rocket,
-  "one-stream.bdsl": oneStream,
-};
+const EXAMPLES: { id: string; title: string; source: string }[] = [
+  { id: "rocket", title: "rocket · learner", source: rocket },
+  { id: "rocket-spring", title: "rocket · spring", source: rocketSpring },
+  { id: "one-stream", title: "one stream", source: oneStream },
+];
+
+interface Doc {
+  id: string;
+  title: string;
+  source: string;
+  /** The example this tab started from, if any (it can be reset to it). */
+  example?: string;
+}
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const source = $<HTMLTextAreaElement>("source");
+const hl = $<HTMLPreElement>("highlight");
 const gutter = $<HTMLDivElement>("gutter");
+const tabsEl = $<HTMLElement>("tabs");
 const errorBox = $<HTMLDivElement>("error");
-const exampleSelect = $<HTMLSelectElement>("example");
 const speed = $<HTMLInputElement>("speed");
 const speedOut = $<HTMLOutputElement>("speedOut");
 const pauseBtn = $<HTMLButtonElement>("pause");
@@ -25,11 +41,6 @@ const watchesEl = $<HTMLDivElement>("watches");
 const streamsEl = $<HTMLTableElement>("streams");
 const clocksEl = $<HTMLTableElement>("clocks");
 const renderer = new WorldRenderer($<HTMLCanvasElement>("world"));
-
-let world: World | null = null;
-let paused = false;
-let charts: { canvas: HTMLCanvasElement; value: HTMLElement; base: boolean }[] = [];
-let frame = 0;
 
 // ── storage (per-viewer convenience; everything works without it) ───────
 
@@ -50,29 +61,188 @@ const store = {
   },
 };
 
-// ── editor ───────────────────────────────────────────────────────────────
+// ── tabs ────────────────────────────────────────────────────────────────
 
-for (const name of Object.keys(EXAMPLES)) exampleSelect.add(new Option(name, name));
-exampleSelect.value = store.get("bdsl:example") ?? "rocket.bdsl";
-if (!(exampleSelect.value in EXAMPLES)) exampleSelect.value = "rocket.bdsl";
-loadExample(exampleSelect.value);
+let docs: Doc[] = loadDocs();
+let activeId = store.get("bdsl:active") ?? docs[0].id;
+if (!docs.some((d) => d.id === activeId)) activeId = docs[0].id;
+/** Running worlds, by tab. Not persisted: a reload starts fresh. */
+const worlds = new Map<string, { world: World; paused: boolean }>();
+let errorLine: number | null = null;
+let renaming: string | null = null;
 
-function loadExample(name: string): void {
-  source.value = store.get(`bdsl:src:${name}`) ?? EXAMPLES[name];
-  updateGutter();
+function loadDocs(): Doc[] {
+  try {
+    const saved = JSON.parse(store.get("bdsl:docs") ?? "null");
+    if (Array.isArray(saved) && saved.length && saved.every((d) => typeof d?.id === "string" && typeof d?.source === "string")) {
+      // Examples added since the last visit get their own tabs.
+      const missing = EXAMPLES.filter((e) => !saved.some((d: Doc) => d.example === e.id));
+      return [...saved, ...missing.map(exampleDoc)];
+    }
+  } catch {
+    /* fall through */
+  }
+  return EXAMPLES.map(exampleDoc);
+}
+function exampleDoc(e: (typeof EXAMPLES)[number]): Doc {
+  return { id: e.id, title: e.title, source: e.source, example: e.id };
+}
+function saveDocs(): void {
+  store.set("bdsl:docs", JSON.stringify(docs));
+  store.set("bdsl:active", activeId);
+}
+const active = (): Doc => docs.find((d) => d.id === activeId)!;
+const current = () => worlds.get(activeId) ?? null;
+
+function renderTabs(): void {
+  tabsEl.replaceChildren();
+  for (const doc of docs) {
+    const tab = document.createElement("div");
+    tab.className = "tab" + (doc.id === activeId ? " active" : "");
+    tab.setAttribute("role", "tab");
+    tab.title = "Double-click to rename";
+    if (renaming === doc.id) {
+      const input = document.createElement("input");
+      input.value = doc.title;
+      const done = () => {
+        doc.title = input.value.trim() || doc.title;
+        renaming = null;
+        saveDocs();
+        renderTabs();
+      };
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") done();
+        if (e.key === "Escape") {
+          renaming = null;
+          renderTabs();
+        }
+      });
+      input.addEventListener("blur", done);
+      tab.append(input);
+      queueMicrotask(() => input.select());
+    } else {
+      tab.append(doc.title);
+    }
+    if (docs.length > 1) {
+      const x = document.createElement("span");
+      x.className = "x";
+      x.textContent = "×";
+      x.title = "Close tab";
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeTab(doc.id);
+      });
+      tab.append(x);
+    }
+    tab.addEventListener("click", () => switchTo(doc.id));
+    tab.addEventListener("dblclick", () => {
+      renaming = doc.id;
+      renderTabs();
+    });
+    tabsEl.append(tab);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "tab-actions";
+  const dup = document.createElement("button");
+  dup.textContent = "+ duplicate";
+  dup.title = "Copy this program into a new tab, to try a different wiring";
+  dup.addEventListener("click", duplicate);
+  actions.append(dup);
+  const ex = active().example ? EXAMPLES.find((e) => e.id === active().example) : null;
+  if (ex && ex.source !== active().source) {
+    const reset = document.createElement("button");
+    reset.textContent = "↺ reset";
+    reset.title = `Restore the original ${ex.title}`;
+    reset.addEventListener("click", () => {
+      active().source = ex.source;
+      saveDocs();
+      showSource();
+      run();
+    });
+    actions.append(reset);
+  }
+  // Closed examples can be reopened.
+  for (const e of EXAMPLES.filter((e) => !docs.some((d) => d.example === e.id))) {
+    const open = document.createElement("button");
+    open.textContent = `+ ${e.title}`;
+    open.addEventListener("click", () => {
+      docs.push(exampleDoc(e));
+      switchTo(e.id);
+    });
+    actions.append(open);
+  }
+  tabsEl.append(actions);
 }
 
-exampleSelect.addEventListener("change", () => {
-  store.set("bdsl:example", exampleSelect.value);
-  loadExample(exampleSelect.value);
-  run();
-});
+function switchTo(id: string): void {
+  if (id === activeId && current()) return;
+  activeId = id;
+  saveDocs();
+  errorBox.textContent = "";
+  errorLine = null;
+  showSource();
+  renderTabs();
+  renderer.reset();
+  if (current()) {
+    buildCharts();
+    syncPauseButton();
+    draw(true);
+  } else {
+    run();
+  }
+}
+
+function duplicate(): void {
+  const src = active();
+  const base = src.title.replace(/ \d+$/, "");
+  let n = 2;
+  while (docs.some((d) => d.title === `${base} ${n}`)) n++;
+  const doc: Doc = { id: `doc-${Date.now().toString(36)}`, title: `${base} ${n}`, source: source.value };
+  docs.splice(docs.indexOf(src) + 1, 0, doc);
+  switchTo(doc.id);
+}
+
+function closeTab(id: string): void {
+  const i = docs.findIndex((d) => d.id === id);
+  docs.splice(i, 1);
+  worlds.delete(id);
+  if (id === activeId) switchTo(docs[Math.max(0, i - 1)].id);
+  else {
+    saveDocs();
+    renderTabs();
+  }
+}
+
+// ── editor ───────────────────────────────────────────────────────────────
+
+function showSource(): void {
+  source.value = active().source;
+  source.scrollTop = 0;
+  source.scrollLeft = 0;
+  refreshEditor();
+}
+
+function refreshEditor(): void {
+  hl.innerHTML = highlight(source.value, errorLine);
+  const n = source.value.split("\n").length;
+  gutter.textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n") + "\n";
+  syncScroll();
+}
+
+function syncScroll(): void {
+  hl.scrollTop = source.scrollTop;
+  hl.scrollLeft = source.scrollLeft;
+  gutter.scrollTop = source.scrollTop;
+}
 
 source.addEventListener("input", () => {
-  store.set(`bdsl:src:${exampleSelect.value}`, source.value);
-  updateGutter();
+  active().source = source.value;
+  saveDocs();
+  refreshEditor();
+  renderTabs();
 });
-source.addEventListener("scroll", () => (gutter.scrollTop = source.scrollTop));
+source.addEventListener("scroll", syncScroll);
 source.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     e.preventDefault();
@@ -84,14 +254,11 @@ source.addEventListener("keydown", (e) => {
   }
 });
 
-function updateGutter(): void {
-  const n = source.value.split("\n").length;
-  gutter.textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n") + "\n";
-}
-
 function showError(e: unknown): void {
   if (e instanceof BdslError) {
     errorBox.textContent = `line ${e.line}, col ${e.col}: ${e.message}`;
+    errorLine = e.line;
+    refreshEditor();
     // Put the cursor where the problem is.
     const lines = source.value.split("\n");
     const offset = lines.slice(0, e.line - 1).reduce((a, l) => a + l.length + 1, 0) + e.col - 1;
@@ -105,10 +272,17 @@ function showError(e: unknown): void {
 // ── controls ─────────────────────────────────────────────────────────────
 
 $("run").addEventListener("click", run);
-pauseBtn.addEventListener("click", () => setPaused(!paused));
+pauseBtn.addEventListener("click", () => {
+  const c = current();
+  if (c) c.paused = !c.paused;
+  syncPauseButton();
+});
 $("step").addEventListener("click", () => {
-  setPaused(true);
-  world?.run(1);
+  const c = current();
+  if (!c) return;
+  c.paused = true;
+  syncPauseButton();
+  c.world.run(1);
   draw(true);
 });
 speed.value = store.get("bdsl:speed") ?? speed.value;
@@ -124,28 +298,32 @@ function stepsPerFrame(): number {
 function showSpeed(): void {
   speedOut.textContent = `${stepsPerFrame()}/frame`;
 }
-function setPaused(p: boolean): void {
-  paused = p;
-  pauseBtn.textContent = p ? "Resume" : "Pause";
+function syncPauseButton(): void {
+  pauseBtn.textContent = current()?.paused ? "Resume" : "Pause";
 }
 
 function run(): void {
   errorBox.textContent = "";
+  errorLine = null;
+  refreshEditor();
   try {
     const program = compile(source.value);
-    world = new World(program, { seed: (Math.random() * 2 ** 31) | 0 });
+    worlds.set(activeId, { world: new World(program, { seed: (Math.random() * 2 ** 31) | 0 }), paused: false });
   } catch (e) {
     showError(e);
     return;
   }
   renderer.reset();
   buildCharts();
-  setPaused(false);
+  syncPauseButton();
   draw(true);
 }
 
+let charts: { canvas: HTMLCanvasElement; value: HTMLElement; base: boolean }[] = [];
+
 function buildCharts(): void {
   watchesEl.replaceChildren();
+  const world = current()?.world;
   charts = (world?.watches() ?? []).map((w) => {
     const box = document.createElement("div");
     box.className = "chart";
@@ -166,18 +344,22 @@ function buildCharts(): void {
 
 // ── the loop ─────────────────────────────────────────────────────────────
 
+let frame = 0;
+
 function loop(): void {
-  if (world && !paused) {
+  const c = current();
+  if (c && !c.paused) {
     const budget = performance.now() + 14;
     let left = stepsPerFrame();
     try {
       while (left > 0 && performance.now() < budget) {
         const n = Math.min(left, 50);
-        world.run(n);
+        c.world.run(n);
         left -= n;
       }
     } catch (e) {
-      setPaused(true);
+      c.paused = true;
+      syncPauseButton();
       showError(e);
     }
   }
@@ -186,19 +368,21 @@ function loop(): void {
 }
 
 function draw(force: boolean): void {
+  const world = current()?.world;
   if (!world) return;
   frame++;
   renderer.render(world.draw());
-  if (!force && frame % 4 !== 0) return;
 
-  const ws = world.watches();
-  ws.forEach((w, i) => {
-    const c = charts[i];
-    if (!c) return;
-    // Heartbeat watches show the recent past; event watches show all of it.
-    drawChart(c.canvas, w.values, c.base ? 600 : 2000);
-    c.value.textContent = w.values.length ? fmt(w.values[w.values.length - 1]) : "";
-  });
+  // Charts are the expensive part: redraw them every few frames.
+  if (force || frame % 3 === 0) {
+    world.watches().forEach((w, i) => {
+      const c = charts[i];
+      if (!c) return;
+      // Heartbeat watches show the recent past; event watches show all of it.
+      drawChart(c.canvas, w.values, c.base ? 600 : 2000);
+      c.value.textContent = w.values.length ? fmt(w.values[w.values.length - 1]) : "";
+    });
+  }
 
   const streams = world.streams();
   const maxP = Math.max(1e-12, ...streams.map((s) => Math.abs(s.lastPressure)));
@@ -218,5 +402,7 @@ function draw(force: boolean): void {
   status.textContent = `step ${world.step.toLocaleString()}`;
 }
 
+renderTabs();
+showSource();
 run();
 requestAnimationFrame(loop);

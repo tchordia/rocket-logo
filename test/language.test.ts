@@ -192,6 +192,17 @@ test("a stream an event resets is not blended by later events", () => {
   assert.deepEqual(w.watches()[0].values, [0]);
 });
 
+test("the spring rocket settles on the suicide-burn height", () => {
+  const w = World.fromSource(example("rocket-spring.bdsl"));
+  w.run(40000);
+  const miss = w.watches().find((s) => s.label === "missed by (m)")!.values;
+  // Settled, and stays settled (no limit cycle).
+  const late = miss.slice(-40).map(Math.abs);
+  assert.ok(Math.max(...late) < 0.01, `late misses up to ${Math.max(...late)} m`);
+  // Continuous answer for a hard burn: 100 * gravity / max_thrust = 39.2 m.
+  assert.ok(Math.abs(w.get("ignite") - 39.2) < 2, `ignite ${w.get("ignite")}`);
+});
+
 test("the rocket learns to land more softly", () => {
   const w = World.fromSource(example("rocket.bdsl"), { seed: 1 });
   w.run(400000);

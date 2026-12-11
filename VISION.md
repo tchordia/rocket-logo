@@ -142,6 +142,8 @@ A **rocket lander**, where the player is the programmer. A seed language, a simp
   - named index notation, where axes on the right but not on the left are summed away (like einsum with names). Attention would read like the math:
     `scores[pos, kpos] = q[pos, d] * k[kpos, d]` and `out[pos, d] = weights[pos, kpos] * v[kpos, d]`.
     Prior art: einops, Tensor Comprehensions, Dex.
+- **The user's sketch for axes and pipelines:** `q .* v` contracts automatically over the axis they share, because it has the same name on both sides. `q .* v over C |> softmax |> sum over C` says the axis explicitly when it would be ambiguous, and `|>` passes values along.
+- **The bigger open question, deliberately not settled yet:** how the different kinds of "argument" fit together. These are ordinary values, the clock a unit runs on, the axis an operation runs over, and stream operations (`<~`, `+<~`, `<=`, `<=>`). They should feel like one coherent design rather than four special cases. Don't commit to a rigid syntax too early: try it in real examples first.
 - **Custom infix operators:** value operators as sugar for functions (`infix a ** b like * = ...`), and statement operators as sugar for statements, which would let `<=>` move into a standard library written in BDSL.
 - `<=>` now exists: a spring pulls on whatever yields (whatever listens to its pressure) on both sides. Open: should stiffness, impedance and damping be first-class, rather than written as scale factors and response rules?
 - How long can a wake be before pressure has to be cut off (truncation, memory)?

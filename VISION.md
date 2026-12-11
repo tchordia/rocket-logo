@@ -133,7 +133,8 @@ A **rocket lander**, where the player is the programmer. A seed language, a simp
 - Which surface syntax should beginners see? We liked readable `learner`/`feedback` blocks layered over plain wiring semantics.
 - What replaces `if`, loops and variables in lesson 1? What are lessons 1, 2 and 3?
 - Is feedback itself a learner (a learned judge)?
-- How are abstractions defined, named and shared?
+- How are abstractions defined, named and shared? (Units and functions exist now. Units already connect by being handed stream names, which makes them the same stream.)
+- Ports, parked on purpose, since several shapes are plausible: `port`/`public stream` to mark a unit's connectable surface; units returning streams; and an `is` keyword (`a is b`) for "these two names are the same stream", decided after construction. Two streams can then relate in exactly three ways: `a <~ b` (follows), `a <=> b` (pulled together), `a is b` (the same).
 - `<=>` now exists: a spring pulls on whatever yields (whatever listens to its pressure) on both sides. Open: should stiffness, impedance and damping be first-class, rather than written as scale factors and response rules?
 - How long can a wake be before pressure has to be cut off (truncation, memory)?
 - How does lowering to fast kernels work while the semantics stay the same?

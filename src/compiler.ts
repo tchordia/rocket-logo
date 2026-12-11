@@ -47,6 +47,8 @@ export interface FeedbackDef {
   targets: number[];
   fn: Fn;
   source: string;
+  /** How many heartbeats back pressure reaches (null: as far as history goes). */
+  within: number | null;
 }
 export interface WatchDef {
   label: string;
@@ -77,6 +79,7 @@ export const SHAPES: Record<string, Record<string, number>> = {
   rocket: { x: 0, y: 0, angle: 0, flame: 0, size: 6 },
   circle: { x: 0, y: 0, r: 1 },
   line: { x1: 0, y1: 0, x2: 0, y2: 0 },
+  spring: { x1: 0, y1: 0, x2: 0, y2: 0, tension: 0 },
   planet: { x: 0, y: 0, r: 10 },
 };
 
@@ -119,6 +122,8 @@ class Compiler {
     p.rules = p.clocks.map(() => []);
     p.feedback = p.clocks.map(() => []);
 
+    const springs: Extract<Stmt, { kind: "spring" }>[] = [];
+
     // Second pass: compile bodies now that every name is known.
     this.defineExprs.forEach((e, i) => (p.defines[i].fn = this.expr(e, null)));
     for (const s of this.stmts) {
@@ -157,9 +162,12 @@ class Compiler {
           const clock = s.clock ? this.lookupClock(s.clock) : heartbeat;
           const targets = s.targets.map((t) => this.lookupStream(t));
           for (const t of targets) p.streams[t].isTarget = true;
-          p.feedback[clock].push({ targets, fn: this.expr(s.expr, null), source: s.targets.map((t) => t.name).join(", ") });
+          p.feedback[clock].push({ targets, fn: this.expr(s.expr, null), source: s.targets.map((t) => t.name).join(", "), within: s.within });
           break;
         }
+        case "spring":
+          springs.push(s); // needs every rule's reads: handled below
+          break;
         case "watch": {
           const clock = s.clock ? this.lookupClock(s.clock) : heartbeat;
           const label = s.label ?? exprText(s.expr) + (s.clock ? ` on ${s.clock.name}` : "");
@@ -184,8 +192,95 @@ class Compiler {
           break;
       }
     }
+    for (const s of springs) this.spring(s, s.clock ? this.lookupClock(s.clock) : heartbeat);
     this.markHistory();
     return p;
+  }
+
+  /**
+   * A spring `a <=> b` stores energy ½(a - b)². Its pressure flows into every
+   * stream upstream of either end that *yields*: one whose pressure some
+   * rule listens to. If both ends have something soft behind them, both move.
+   */
+  private spring(s: Extract<Stmt, { kind: "spring" }>, clock: number): void {
+    const p = this.prog;
+    const reads = new Set<number>();
+    const l = this.expr(s.left, null, false, reads);
+    const r = this.expr(s.right, null, false, reads);
+
+    // Everything upstream of the spring, through rules and definitions.
+    const upstream = new Set(reads);
+    const queue = [...reads];
+    while (queue.length) {
+      for (const x of this.ruleReads.get(queue.pop()!) ?? []) {
+        if (!upstream.has(x)) {
+          upstream.add(x);
+          queue.push(x);
+        }
+      }
+    }
+    const yielding = this.yielding();
+    const targets = [...upstream].filter((x) => yielding.has(x)).sort((a, b) => a - b);
+    if (!targets.length) {
+      throw new BdslError(
+        "nothing upstream of this spring can yield. A stream yields when a rule listens to its pressure, e.g. x <~ x - 0.1 * pressure(x)",
+        s.pos,
+      );
+    }
+    for (const t of targets) p.streams[t].isTarget = true;
+    const half = d.constant(0.5);
+    p.feedback[clock].push({
+      targets,
+      fn: (ctx) => {
+        const gap = d.sub(l(ctx), r(ctx));
+        return d.mul(half, d.mul(gap, gap));
+      },
+      source: `${exprText(s.left)} <=> ${exprText(s.right)}`,
+      within: s.within,
+    });
+  }
+
+  private yieldingCache: Set<number> | null = null;
+
+  /** Streams whose pressure some rule reads (directly or via definitions). */
+  private yielding(): Set<number> {
+    if (this.yieldingCache) return this.yieldingCache;
+    const out = new Set<number>();
+    const seen = new Set<number>();
+    const scan = (e: Expr, self: number | null): void => {
+      switch (e.kind) {
+        case "name": {
+          const b = this.names.get(e.name);
+          if (b?.kind === "define" && !seen.has(b.index)) {
+            seen.add(b.index);
+            scan(this.defineExprs[b.index], null);
+          }
+          return;
+        }
+        case "neg":
+          return scan(e.arg, self);
+        case "binary":
+          scan(e.left, self);
+          return scan(e.right, self);
+        case "call": {
+          const a = e.args[0];
+          if (e.callee === "pressure" && a?.kind === "name") {
+            if (a.name === "self" && self !== null) out.add(self);
+            const b = this.names.get(a.name);
+            if (b?.kind === "stream") out.add(b.index);
+          }
+          e.args.forEach((x) => scan(x, self));
+          return;
+        }
+        case "num":
+          return;
+      }
+    };
+    for (const s of this.stmts) {
+      if (s.kind === "rule") for (const t of s.targets) scan(s.expr, this.names.get(t.name)?.index ?? null);
+    }
+    this.yieldingCache = out;
+    return out;
   }
 
   // ── names ──────────────────────────────────────────────────────────────

@@ -3,14 +3,14 @@
 // Names are colored by what they are in *this* program (stream, clock or
 // definition), so the wiring is visible at a glance.
 
-const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as"]);
+const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as", "within"]);
 const BUILTINS = new Set([
   "sigmoid", "tanh", "exp", "log", "sqrt", "sin", "cos", "softplus", "relu", "abs",
   "min", "max", "clamp", "random", "pressure", "self", "pi", "e",
 ]);
-const SHAPES = new Set(["camera", "ground", "pad", "rocket", "circle", "line", "planet"]);
+const SHAPES = new Set(["camera", "ground", "pad", "rocket", "circle", "line", "planet", "spring"]);
 
-const TOKEN = /(\/\/.*)|("[^"\n]*"?)|(<~|<=)|([A-Za-z_][A-Za-z0-9_]*)|((?:[0-9]*\.?[0-9]+|[0-9]+\.)(?:[eE][-+]?[0-9]+)?)|([^A-Za-z0-9_"/<.]+|[/<.])/g;
+const TOKEN = /(\/\/.*)|("[^"\n]*"?)|(<~|<=>|<=)|([A-Za-z_][A-Za-z0-9_]*)|((?:[0-9]*\.?[0-9]+|[0-9]+\.)(?:[eE][-+]?[0-9]+)?)|([^A-Za-z0-9_"/<.]+|[/<.])/g;
 
 export function highlight(source: string, errorLine: number | null): string {
   const streams = new Set<string>();
@@ -31,7 +31,7 @@ export function highlight(source: string, errorLine: number | null): string {
           const t = escape(text);
           if (comment) out += `<span class="c">${t}</span>`;
           else if (str) out += `<span class="s">${t}</span>`;
-          else if (arrow) out += `<span class="${text === "<~" ? "fwd" : "back"}">${t}</span>`;
+          else if (arrow) out += `<span class="${text === "<~" ? "fwd" : text === "<=>" ? "spr" : "back"}">${t}</span>`;
           else if (num) out += `<span class="n">${t}</span>`;
           else if (ident) {
             const cls = KEYWORDS.has(text)

@@ -1,71 +1,62 @@
-// The same rocket, wired as a spring instead of a learner.
+// The same rocket, pinned to the ground by springs.
 //
-// There's no pilot brain here. There's one unknown, the height at which to
-// light the engine, and one spring pulling on it: "come to rest exactly at
-// the ground". The unknown is a mass on that spring. Each attempt, the
-// spring's pressure pushes it, damping slows it, and it settles where the
-// spring is relaxed: the perfect "suicide burn".
+// No pilot and no attempts to learn from. Two springs pull on the rocket at
+// every moment: one pins its height to 0, one pins its velocity to 0. The
+// pull flows back to whatever can yield, here the throttle, and the throttle
+// gives way. Together the two springs act as a spring and a shock absorber:
+// the height spring pulls the rocket down, the velocity spring keeps it from
+// slamming.
 //
 // Things to try:
-//   - mass 100: a heavy guess crawls toward the answer
-//   - damping 0.9: it overshoots and rings before settling
-//   - damping 0.95: it rings for a long, long time
-//   - damping 0: no momentum at all (plain gradient descent)
-//   - replace the last two rules with a Newton step (solved in ~3 attempts):
-//       ignite <~ ignite - miss^2 / pressure(ignite) on done
-//   - start the rocket higher, or change gravity: the spring re-settles
-//   - make the spring lopsided, with mass 0.5:
-//       ignite <= (height / 10)^2 + (velocity / 10)^2 on done
-//     It gets very close, then keeps getting kicked out again. Why?
+//   - delete the velocity spring: what does a rocket on a bare spring do?
+//   - delete the height spring: why does it stop and hover?
+//   - make the height spring stiffer (height / 5): why does it now crash?
+//   - change `within`, how far back the springs reach. 25 comes down
+//     gently but slowly; 200 comes down fast.
+//   - replace `trim` with 0.40: why does it hover just above the ground?
+//   - drop `trim` and give the throttle memory instead:
+//       throttle <~ clamp(throttle - 0.3 * pressure(throttle), 0, 1)
 
 clock sim
 dt = 0.02
 gravity = 9.8
 max_thrust = 25
 
-// ── the unknown: a mass on a spring ───────────────────────────
-stream ignite = 80                   // light the engine below this height
-stream drift  = 0                    // how fast our guess is moving
-mass    = 20
-damping = 0.7
+// ── what can yield ────────────────────────────────────────────
+// A rule reads the throttle's pressure, so the throttle yields to the
+// springs. It responds right now; the trim soaks up the same pressure
+// slowly, and finds the hover throttle by itself.
+stream throttle = 0
+stream trim     = 0
+throttle <~ clamp(trim - 0.3 * pressure(throttle), 0, 1)
+trim     <~ trim - 0.005 * pressure(throttle)
 
 // ── the rocket ────────────────────────────────────────────────
-throttle = sigmoid((ignite - height) / 2)
-
 stream height   = 100
 stream velocity = 0
 velocity <~ velocity + (max_thrust * throttle - gravity) * dt
 height   <~ height + velocity * dt
 
-// The attempt ends when the rocket hits the ground, or when it stops
-// falling above it. Either way, whatever is left over is the miss.
-clock done when height < 0 or velocity > 0
+// ── the springs ──────────────────────────────────────────────
+// Each tick, each spring pulls on everything upstream that yields,
+// reaching back 100 heartbeats (2 seconds).
+height / 20   <=> 0 within 100
+velocity / 10 <=> 0 within 100
 
-// ── the spring ───────────────────────────────────────────────
-// How far off was the stopping point? If the rocket stopped above the
-// ground, by its height. If it hit, by how much further it would have
-// needed to brake. One signed distance, so the spring is a true spring:
-// its energy is the distance squared.
-braking = max_thrust - gravity
-miss = height - velocity^2 / (2 * braking)
-ignite <= miss^2 / 2 on done
-
-// The guess moves like a damped mass: momentum, plus the spring's push.
-move = damping * drift - pressure(ignite) / mass
-drift  <~ move on done
-ignite <~ ignite + move on done
-
-// ── the hand puts the rocket back ─────────────────────────────
-height   <~ 100 on done
-velocity <~ 0 on done
+// ── the hand: once it's down, start again somewhere else ──────
+clock landed when height < 0.1
+height   <~ 40 + 120 * random() on landed
+velocity <~ 0 on landed
 
 // ── the picture ──────────────────────────────────────────────
-draw camera(y: 55, size: 130)
+draw camera(y: 80, size: 190)
 draw ground(y: 0)
 draw pad(x: 0, y: 0, width: 16)
-draw line(x1: -40, y1: ignite, x2: 40, y2: ignite)
-draw rocket(x: 0, y: height, flame: throttle, size: 10)
+draw spring(x1: 0, y1: 0, x2: 0, y2: height, tension: height / 20)
+draw rocket(x: 0, y: height, flame: throttle, size: 14)
 
-watch ignite on done as "ignition height"
-watch miss on done as "missed by (m)"
+watch height
 watch velocity
+watch throttle
+watch trim
+watch abs(velocity) on landed as "touchdown speed"

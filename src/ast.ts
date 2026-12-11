@@ -48,6 +48,7 @@ export type Stmt =
   | { kind: "stream"; name: string; init: Expr; pos: Pos }
   | { kind: "define"; name: string; expr: Expr; pos: Pos }
   | { kind: "rule"; targets: Ref[]; expr: Expr; clock: Ref | null; pos: Pos }
-  | { kind: "feedback"; targets: Ref[]; expr: Expr; clock: Ref | null; pos: Pos }
+  | { kind: "feedback"; targets: Ref[]; expr: Expr; clock: Ref | null; within: number | null; pos: Pos }
+  | { kind: "spring"; left: Expr; right: Expr; clock: Ref | null; within: number | null; pos: Pos }
   | { kind: "draw"; shape: string; args: NamedArg[]; pos: Pos }
   | { kind: "watch"; expr: Expr; clock: Ref | null; label: string | null; pos: Pos };

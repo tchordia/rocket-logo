@@ -176,7 +176,10 @@ export class World implements Ctx {
     });
     for (const f of p.feedback[clock]) {
       const loss = f.fn(this);
-      const push = d.backward(loss, f.targets);
+      // Feedback now sees values from the last heartbeat, which were made
+      // from values one heartbeat older: that's 1 heartbeat back.
+      const cutoff = f.within === null ? -Infinity : this.step - f.within - 1;
+      const push = d.backward(loss, f.targets, cutoff);
       f.targets.forEach((t, k) => (this.pressures[t] += push[k]));
     }
 

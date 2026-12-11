@@ -192,8 +192,69 @@ test("a stream an event resets is not blended by later events", () => {
   assert.deepEqual(w.watches()[0].values, [0]);
 });
 
-test("the spring rocket settles on the suicide-burn height", () => {
-  const w = World.fromSource(example("rocket-spring.bdsl"));
+test("a spring pulls on whatever yields at both ends", () => {
+  // a and b both listen to their pressure, so both move and meet halfway.
+  const w = World.fromSource(`
+    stream a = 0
+    stream b = 10
+    a <~ a - 0.1 * pressure(a)
+    b <~ b - 0.1 * pressure(b)
+    a <=> b
+  `);
+  w.run(200);
+  assert.ok(Math.abs(w.get("a") - 5) < 1e-6 && Math.abs(w.get("b") - 5) < 1e-6, `a ${w.get("a")}, b ${w.get("b")}`);
+});
+
+test("a spring only moves streams that yield", () => {
+  // c is upstream but nothing listens to its pressure: it stays put.
+  const w = World.fromSource(`
+    stream c = 3
+    stream a = 0
+    a <~ a - 0.1 * pressure(a)
+    x = a + c
+    x <=> 10
+  `);
+  w.run(200);
+  assert.equal(w.get("c"), 3);
+  assert.ok(Math.abs(w.get("a") - 7) < 1e-6);
+});
+
+test("a spring with nothing that can yield is an error", () => {
+  assert.match(compileError("stream x = 1\nx <~ x + 1\nx <=> 0").message, /nothing upstream of this spring can yield/);
+});
+
+test("'within' limits how far back pressure reaches", () => {
+  // x gains u every heartbeat, so each of u's ticks contributes 1 to x.
+  // Reaching back 3 heartbeats, the pressure is x * 3, not x * (ticks so far).
+  const pressureAfter = (within: string) => {
+    const w = World.fromSource(`
+      stream u = 1
+      stream x = 0
+      x <~ x + u
+      u <~ u + 0 * pressure(u)
+      x <=> 0 ${within}
+      watch pressure(u)
+    `);
+    w.run(20);
+    // The spring measured x just before x's last move, when it was 1 less.
+    return { x: w.get("x") - 1, p: w.streams().find((s) => s.name === "u")!.lastPressure };
+  };
+  const near = pressureAfter("within 3");
+  const far = pressureAfter("");
+  assert.equal(near.p, near.x * 3);
+  assert.equal(far.p, far.x * far.x, "unlimited: every one of u's ticks so far");
+});
+
+test("the spring rocket comes to rest on the ground", () => {
+  const w = World.fromSource(example("rocket-spring.bdsl"), { seed: 1 });
+  w.run(20000);
+  const speeds = w.watches().find((s) => s.label === "touchdown speed")!.values;
+  assert.ok(speeds.length >= 3, `${speeds.length} landings`);
+  assert.ok(speeds.every((v) => v < 0.1), `touchdowns ${speeds}`);
+});
+
+test("the solver rocket settles on the suicide-burn height", () => {
+  const w = World.fromSource(example("rocket-solver.bdsl"));
   w.run(40000);
   const miss = w.watches().find((s) => s.label === "missed by (m)")!.values;
   // Settled, and stays settled (no limit cycle).

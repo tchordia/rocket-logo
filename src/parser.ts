@@ -9,11 +9,13 @@ import { lex, type Token, type TokenKind } from "./lexer.ts";
 //   stream NAME = EXPR                  a stream and its starting value
 //   NAME = EXPR                         a definition, recomputed when read
 //   A, B <~ EXPR [on CLOCK]             how streams move when CLOCK ticks
-//   A, B <= EXPR [on CLOCK]             feedback: pressure into A and B
+//   A, B <= EXPR [on CLOCK] [within N]  feedback: pressure into A and B
+//   EXPR <=> EXPR [on CLOCK] [within N] a spring: pressure into every
+//                                       stream upstream that listens for it
 //   draw SHAPE(arg: EXPR, ...)          map stream values to the picture
 //   watch EXPR [on CLOCK] [as "label"]  chart a value over time
 
-const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as"]);
+const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as", "within"]);
 
 export function parse(source: string): Stmt[] {
   return new Parser(lex(source)).program();
@@ -72,6 +74,13 @@ class Parser {
 
   private statement(): Stmt {
     const t = this.peek();
+    if (this.springAhead()) {
+      const left = this.expr(false);
+      this.expect("<=>", "'<=>'");
+      const right = this.expr(false);
+      const { clock, within } = this.feedbackOptions();
+      return { kind: "spring", left, right, clock, within, pos: t.pos };
+    }
     if (this.atKeyword("clock")) return this.clockDecl();
     if (this.atKeyword("stream")) {
       this.next();
@@ -106,8 +115,9 @@ class Parser {
       if (op.kind === "<~" || op.kind === "<=") {
         this.next();
         const expr = this.expr(false);
-        const clock = this.onClock();
-        return { kind: op.kind === "<~" ? "rule" : "feedback", targets, expr, clock, pos: t.pos };
+        if (op.kind === "<~") return { kind: "rule", targets, expr, clock: this.onClock(), pos: t.pos };
+        const { clock, within } = this.feedbackOptions();
+        return { kind: "feedback", targets, expr, clock, within, pos: t.pos };
       }
       throw new BdslError(
         `expected '<~' (a rule), '<=' (feedback) or '=' (a definition) after '${targets.map((r) => r.name).join(", ")}', found ${describe(op)}`,
@@ -147,6 +157,31 @@ class Parser {
     }
     this.next();
     return { kind: "draw", shape: shape.name, args, pos: start.pos };
+  }
+
+  /** Is there a `<=>` before the end of this line? */
+  private springAhead(): boolean {
+    for (let k = this.i; k < this.tokens.length; k++) {
+      const kind = this.tokens[k].kind;
+      if (kind === "<=>") return true;
+      if (kind === "newline" || kind === "eof") return false;
+    }
+    return false;
+  }
+
+  /** `[on CLOCK] [within N]`, in either order. */
+  private feedbackOptions(): { clock: Ref | null; within: number | null } {
+    let clock: Ref | null = null;
+    let within: number | null = null;
+    for (;;) {
+      if (!clock && this.atKeyword("on")) clock = this.onClock();
+      else if (within === null && this.atKeyword("within")) {
+        this.next();
+        const n = this.expect("num", "a number of heartbeats");
+        within = Number(n.text);
+        if (!Number.isInteger(within) || within < 1) throw new BdslError("'within' needs a whole number of at least 1", n.pos);
+      } else return { clock, within };
+    }
   }
 
   private onClock(): Ref | null {

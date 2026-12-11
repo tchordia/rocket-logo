@@ -134,6 +134,6 @@ A **rocket lander**, where the player is the programmer. A seed language, a simp
 - What replaces `if`, loops and variables in lesson 1? What are lessons 1, 2 and 3?
 - Is feedback itself a learner (a learned judge)?
 - How are abstractions defined, named and shared?
-- How do two-way `<=>` springs fit next to one-way `<=` pressure?
+- `<=>` now exists: a spring pulls on whatever yields (whatever listens to its pressure) on both sides. Open: should stiffness, impedance and damping be first-class, rather than written as scale factors and response rules?
 - How long can a wake be before pressure has to be cut off (truncation, memory)?
 - How does lowering to fast kernels work while the semantics stay the same?

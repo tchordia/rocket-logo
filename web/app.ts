@@ -10,12 +10,14 @@ import { World } from "../src/runtime.ts";
 import { highlight } from "./highlight.ts";
 import { drawChart, fmt, WorldRenderer } from "./render.ts";
 import oneStream from "../examples/one-stream.bdsl";
+import rocketSolver from "../examples/rocket-solver.bdsl";
 import rocketSpring from "../examples/rocket-spring.bdsl";
 import rocket from "../examples/rocket.bdsl";
 
 const EXAMPLES: { id: string; title: string; source: string }[] = [
   { id: "rocket", title: "rocket · learner", source: rocket },
-  { id: "rocket-spring", title: "rocket · spring", source: rocketSpring },
+  { id: "rocket-springs", title: "rocket · spring", source: rocketSpring },
+  { id: "rocket-solver", title: "rocket · solver", source: rocketSolver },
   { id: "one-stream", title: "one stream", source: oneStream },
 ];
 

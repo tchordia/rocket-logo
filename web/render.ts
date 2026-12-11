@@ -113,6 +113,28 @@ export class WorldRenderer {
           ctx.setLineDash([]);
           break;
         }
+        case "spring": {
+          // A coil between two points; it glows warmer the harder it pulls.
+          const x1 = sx(a.x1), y1 = sy(a.y1), x2 = sx(a.x2), y2 = sy(a.y2);
+          const len = Math.hypot(x2 - x1, y2 - y1);
+          if (len < 1) break;
+          const t = Math.min(1, Math.abs(a.tension));
+          const ux = (x2 - x1) / len, uy = (y2 - y1) / len;
+          const turns = 14;
+          const amp = 7;
+          ctx.strokeStyle = `rgb(${Math.round(126 + 129 * t)},${Math.round(226 - 70 * t)},${Math.round(168 - 100 * t)})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          for (let k = 1; k < turns * 2; k++) {
+            const f = k / (turns * 2);
+            const side = k % 2 ? amp : -amp;
+            ctx.lineTo(x1 + ux * len * f - uy * side, y1 + uy * len * f + ux * side);
+          }
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          break;
+        }
         case "circle": {
           this.trail(i, a.x, a.y, cam, sx, sy, "108,196,255");
           ctx.fillStyle = "#6cc4ff";

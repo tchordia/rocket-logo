@@ -13,6 +13,7 @@ export type TokenKind =
   | ":"
   | "="
   | "<~"
+  | "<=>"
   | "<="
   | "<"
   | ">"
@@ -28,11 +29,11 @@ export interface Token {
   pos: Pos;
 }
 
-const SYMBOLS: TokenKind[] = ["<~", "<=", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/", "^"];
+const SYMBOLS: TokenKind[] = ["<~", "<=>", "<=", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/", "^"];
 
 // After one of these, a line break does not end the statement, so long
 // expressions can be split across lines.
-const CONTINUES = new Set<TokenKind>([",", "=", "<~", "<=", "<", ">", "+", "-", "*", "/", "^", ":", "("]);
+const CONTINUES = new Set<TokenKind>([",", "=", "<~", "<=>", "<=", "<", ">", "+", "-", "*", "/", "^", ":", "("]);
 
 export function lex(source: string): Token[] {
   const tokens: Token[] = [];

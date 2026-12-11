@@ -17,7 +17,8 @@ The playground has a tab per program. **+ duplicate** copies the current tab so 
 
 - `one-stream.bdsl`: rung 1. One number, one piece of feedback.
 - `rocket.bdsl`: a **learner**. A three-weight pilot learns, over hundreds of noisy attempts, to land from any height.
-- `rocket-spring.bdsl`: the same rocket wired as a **spring**. One unknown (when to light the engine) sits on one spring ("come to rest at the ground") and settles onto the answer like a damped mass. Swap in a Newton step and it solves in one attempt.
+- `rocket-spring.bdsl`: the same rocket **pinned to the ground by springs**. `height <=> 0` and `velocity <=> 0` pull on the throttle at every moment, and a controller falls out of the wiring: the rocket comes to rest on the pad in one flight, with nothing learned.
+- `rocket-solver.bdsl`: the same rocket wired as a **solver** between attempts. One unknown (when to light the engine) is a damped mass on one spring and settles onto the answer. Swap in a Newton step and it solves in about 3 attempts.
 
 ## The seed language
 
@@ -37,6 +38,7 @@ watch x
 | `y = x * 2` | A **definition**, recomputed whenever it's read (forward propagation). |
 | `x <~ EXPR [on C]` | A **rule**: when clock `C` ticks, `x` becomes `EXPR`. All rules on one clock move together, computed from the old values. |
 | `a, b <= EXPR [on C]` | **Feedback**: when `C` ticks, `EXPR` is a loss, and pressure flows backward through everything that produced it into `a` and `b`. |
+| `a <=> b [on C] [within N]` | A **spring**: energy ½(a − b)², every heartbeat by default. Its pressure flows into every stream upstream of either end that **yields**, meaning some rule reads its `pressure`. If both ends have something soft behind them, both move. `within N` limits how far back the pull reaches (in heartbeats); `<=` takes it too. |
 | `pressure(x)` | The pressure that has built up on `x` since it last moved. Reading it is how a stream *responds*: gradient descent is just `x <~ x - rate * pressure(x)`. |
 | `a, b <~ self - 0.1 * pressure(self)` | `self` means each target in turn. |
 | `clock sim` | A base clock, the heartbeat. If you don't declare one, there's a clock called `tick`. |
@@ -63,4 +65,4 @@ There's no training mode. In `examples/rocket.bdsl` the pilot's weights move `on
 
 ## Not yet
 
-From the vision, still to come: arrays and matrices of streams (the ladder up to attention), `.wake` as a value, two-way `<=>` springs, abstractions (named learners, loops, feedback), reaching into a running world, and lowering hot paths to fast kernels.
+From the vision, still to come: arrays and matrices of streams (the ladder up to attention), `.wake` as a value, stiffness and impedance as first-class ideas, abstractions (named learners, loops, feedback), reaching into a running world, and lowering hot paths to fast kernels.

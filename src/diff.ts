@@ -102,9 +102,12 @@ let passCounter = 0;
  * are summed per stream. Every other value passes pressure through to the
  * values it was computed from.
  *
+ * Stream values created before `cutoff` (a base-clock step) are out of
+ * reach: pressure neither stops at them nor flows through them.
+ *
  * Returns the pressure on each target stream (same order as `targets`).
  */
-export function backward(loss: V, targets: readonly number[]): number[] {
+export function backward(loss: V, targets: readonly number[], cutoff = -Infinity): number[] {
   const pass = ++passCounter;
   const isTarget = new Set(targets);
   const order: V[] = [];
@@ -115,7 +118,7 @@ export function backward(loss: V, targets: readonly number[]): number[] {
   while (stack.length) {
     const top = stack[stack.length - 1];
     const [node, idx] = top;
-    const ps = isTarget.has(node.owner) ? null : node.parents;
+    const ps = isTarget.has(node.owner) || (node.owner >= 0 && node.born < cutoff) ? null : node.parents;
     if (ps && idx < ps.length) {
       top[1]++;
       const p = ps[idx];
@@ -135,6 +138,7 @@ export function backward(loss: V, targets: readonly number[]): number[] {
   for (let k = order.length - 1; k >= 0; k--) {
     const node = order[k];
     if (node.grad === 0) continue;
+    if (node.owner >= 0 && node.born < cutoff) continue;
     if (isTarget.has(node.owner)) {
       out.set(node.owner, (out.get(node.owner) ?? 0) + node.grad);
       continue;

@@ -25,7 +25,7 @@ The playground has a tab per program. **+ duplicate** copies the current tab so 
 
 ```text
 // Rung 1: one stream.
-stream x = 0.5
+yielding stream x = 0.5            // yielding: x gives way to pressure
 
 x <= (x - 3)^2                     // feedback: pressure into x
 x <~ x - 0.05 * pressure(x)        // response: x moves against the pressure
@@ -35,19 +35,22 @@ watch x
 
 | Statement | Meaning |
 | :--- | :--- |
-| `stream x = 0.5` | A **stream**: a value that moves over time. Weights, positions and counters are all streams. |
+| `stream x = 0.5` | A **stream**: a value that moves over time. Positions, counters and weights are all streams. |
+| `yielding stream w = 0` | A stream that **gives way** to pressure. Pressure flows backward through ordinary streams and stops only at yielding ones; only they can be pushed by feedback or read `pressure(...)`. |
 | `y = x * 2` | A **definition**, recomputed whenever it's read (forward propagation). |
-| `x <~ EXPR [on C]` | A **rule**: when clock `C` ticks, `x` becomes `EXPR`. All rules on one clock move together, computed from the old values. |
-| `a, b <= EXPR [on C]` | **Feedback**: when `C` ticks, `EXPR` is a loss, and pressure flows backward through everything that produced it into `a` and `b`. |
-| `a <=> b [on C] [within N]` | A **spring**: energy ½(a − b)², every heartbeat by default. Its pressure flows into every stream upstream of either end that **yields**, meaning some rule reads its `pressure`. If both ends have something soft behind them, both move. `within N` limits how far back the pull reaches (in heartbeats); `<=` takes it too. |
-| `pressure(x)` | The pressure that has built up on `x` since it last moved. Reading it is how a stream *responds*: gradient descent is just `x <~ x - rate * pressure(x)`. |
-| `a, b <~ self - 0.1 * pressure(self)` | `self` means each target in turn. |
-| `clock sim` | A base clock, the heartbeat. If you don't declare one, there's a clock called `tick`. |
-| `clock think every 10 sim` | Ticks once every 10 ticks of `sim`. |
+| `x <~ EXPR [on C]` | A **rule**: when clock `C` ticks, `x` becomes `EXPR`. All rules on one clock move together, computed from the old values. Without `on`, it runs on the heartbeat. |
+| `a, b <= EXPR [on C] [within N]` | **Feedback**: when `C` ticks, `EXPR` is a loss, and pressure flows backward through everything that produced it into the yielding streams `a` and `b`. |
+| `<= EXPR` | Feedback with no names: pushes on **every yielding stream upstream** of `EXPR`. |
+| `a <=> b` | A **spring**. Exactly `<= (a - b)^2 / 2`: it pulls on whatever yields behind either end, every heartbeat. |
+| `within N` / `within 2 seconds` | How far back pressure reaches, in heartbeats or seconds. Keeps continuous feedback cheap, and sets how far back the springs "feel". |
+| `pressure(x)` | The pressure built up on `x` since it last moved: how much the feedback would rise if `x` were a little bigger. Reading it is how a stream *responds*; gradient descent is `x <~ x - rate * pressure(x)`. |
+| `a, b <~ self - 0.1 * pressure(self)` | `self` means each target in turn: shorthand for one rule per stream. |
+| `clock sim every 0.02 seconds` | The **heartbeat**, and how long each tick lasts. Rules read it as `sim.dt`. There's one heartbeat; with none declared, it's called `tick`. |
+| `clock think every 10 sim` | Ticks once every 10 ticks of `sim`; `think.dt` is 10 × `sim.dt`. |
 | `clock landed when h < 0 or t > 30` | An **event** is a clock too: it ticks whenever its condition holds. Comparisons are only allowed here, so everything else stays smooth. |
 | `landed` (in an expression) | A clock reads as its tick count. |
 | *(events are exact)* | Events happen **between** heartbeats. While `landed` ticks, every stream reads as its value at the exact moment `height` crossed 0. That moment is smooth in what caused it, so feedback can push on *when* something happened: `w <= time on landed` teaches the rocket to land sooner. |
-| `draw rocket(x: 0, y: h, flame: f)` | Map values to the picture. Shapes: `camera`, `ground`, `pad`, `rocket`, `circle`, `line`, `planet`. |
+| `draw rocket(x: 0, y: h, flame: f)` | Map values to the picture. Shapes: `camera`, `ground`, `pad`, `rocket`, `circle`, `line`, `spring`, `planet`. |
 | `watch EXPR [on C] [as "label"]` | Chart a value every time `C` ticks. Watch on an event clock to see learning across attempts. |
 
 Built-ins: `sigmoid tanh exp log sqrt sin cos softplus relu abs min max clamp random pi e`.

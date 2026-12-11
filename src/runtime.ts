@@ -41,7 +41,8 @@ export interface StreamState {
   pressure: number;
   /** Pressure the stream responded to on its last move. */
   lastPressure: number;
-  isTarget: boolean;
+  /** Declared yielding: pressure stops here and it can move against it. */
+  yields: boolean;
 }
 
 export interface WorldOptions {
@@ -251,7 +252,7 @@ export class World implements Ctx {
       value: this.values[i].v,
       pressure: this.pressures[i],
       lastPressure: this.lastPressures[i],
-      isTarget: s.isTarget,
+      yields: s.yields,
     }));
   }
 

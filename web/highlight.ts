@@ -3,7 +3,7 @@
 // Names are colored by what they are in *this* program (stream, clock or
 // definition), so the wiring is visible at a glance.
 
-const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as", "within"]);
+const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as", "within", "yielding", "seconds"]);
 const BUILTINS = new Set([
   "sigmoid", "tanh", "exp", "log", "sqrt", "sin", "cos", "softplus", "relu", "abs",
   "min", "max", "clamp", "random", "pressure", "self", "pi", "e",
@@ -14,9 +14,10 @@ const TOKEN = /(\/\/.*)|("[^"\n]*"?)|(<~|<=>|<=)|([A-Za-z_][A-Za-z0-9_]*)|((?:[0
 
 export function highlight(source: string, errorLine: number | null): string {
   const streams = new Set<string>();
+  const yielding = new Set<string>();
   const clocks = new Set<string>();
   const defines = new Set<string>();
-  for (const m of source.matchAll(/^[ \t]*stream[ \t]+([A-Za-z_]\w*)/gm)) streams.add(m[1]);
+  for (const m of source.matchAll(/^[ \t]*(yielding[ \t]+)?stream[ \t]+([A-Za-z_]\w*)/gm)) (m[1] ? yielding : streams).add(m[2]);
   for (const m of source.matchAll(/^[ \t]*clock[ \t]+([A-Za-z_]\w*)/gm)) clocks.add(m[1]);
   for (const m of source.matchAll(/^[ \t]*([A-Za-z_]\w*)[ \t]*=(?![=~])/gm)) defines.add(m[1]);
 
@@ -38,7 +39,9 @@ export function highlight(source: string, errorLine: number | null): string {
               ? "k"
               : prev === "draw" && SHAPES.has(text)
                 ? "sh"
-                : streams.has(text)
+                : yielding.has(text)
+                  ? "yl"
+                  : streams.has(text)
                   ? "st"
                   : clocks.has(text)
                     ? "cl"

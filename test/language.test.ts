@@ -74,7 +74,7 @@ test("rejects two rules for one stream on one clock", () => {
 });
 
 test("'self' is only meaningful in rules", () => {
-  assert.match(compileError("stream x = 0\nx <= self").message, /'self'/);
+  assert.match(compileError("yielding stream x = 0\nx <= self").message, /'self'/);
 });
 
 // ── differentiation ─────────────────────────────────────────────────────
@@ -95,7 +95,7 @@ test("pressure flows back through many ticks of a stream", () => {
   // p is constant; x grows by p each tick, so after n ticks x = n * p and
   // the pressure from x^2 / 2 on p is x * n.
   const w = World.fromSource(`
-    stream p = 0.5
+    yielding stream p = 0.5
     stream x = 0
     x <~ x + p
     clock done every 10 tick
@@ -140,7 +140,7 @@ test("rules on one clock move together (from the same old values)", () => {
 
 test("memory stays bounded for streams that never reset", () => {
   const w = World.fromSource(
-    "stream p = 1\nstream x = 0\nx <~ 0.9 * x + p\np <= x^2 on tick\np <~ p - 0.0001 * pressure(p)",
+    "yielding stream p = 1\nstream x = 0\nx <~ 0.9 * x + p\np <= x^2 on tick\np <~ p - 0.0001 * pressure(p)",
     { horizon: 100 },
   );
   w.run(20000); // would be slow (quadratic) without truncation
@@ -150,7 +150,7 @@ test("memory stays bounded for streams that never reset", () => {
 test("events happen between heartbeats, and their timing feels pressure", () => {
   // A ball falls; the loss is *when* it lands. Heavier gravity lands sooner.
   const source = (g: number) => `
-    stream g = ${g}
+    yielding stream g = ${g}
     stream h = 100
     stream v = 0
     stream t = 0
@@ -195,8 +195,8 @@ test("a stream an event resets is not blended by later events", () => {
 test("a spring pulls on whatever yields at both ends", () => {
   // a and b both listen to their pressure, so both move and meet halfway.
   const w = World.fromSource(`
-    stream a = 0
-    stream b = 10
+    yielding stream a = 0
+    yielding stream b = 10
     a <~ a - 0.1 * pressure(a)
     b <~ b - 0.1 * pressure(b)
     a <=> b
@@ -206,10 +206,10 @@ test("a spring pulls on whatever yields at both ends", () => {
 });
 
 test("a spring only moves streams that yield", () => {
-  // c is upstream but nothing listens to its pressure: it stays put.
+  // c is upstream but doesn't yield: it stays put.
   const w = World.fromSource(`
     stream c = 3
-    stream a = 0
+    yielding stream a = 0
     a <~ a - 0.1 * pressure(a)
     x = a + c
     x <=> 10
@@ -220,7 +220,7 @@ test("a spring only moves streams that yield", () => {
 });
 
 test("a spring with nothing that can yield is an error", () => {
-  assert.match(compileError("stream x = 1\nx <~ x + 1\nx <=> 0").message, /nothing upstream of this spring can yield/);
+  assert.match(compileError("stream x = 1\nx <~ x + 1\nx <=> 0").message, /nothing upstream of this spring yields/);
 });
 
 test("'within' limits how far back pressure reaches", () => {
@@ -228,7 +228,7 @@ test("'within' limits how far back pressure reaches", () => {
   // Reaching back 3 heartbeats, the pressure is x * 3, not x * (ticks so far).
   const pressureAfter = (within: string) => {
     const w = World.fromSource(`
-      stream u = 1
+      yielding stream u = 1
       stream x = 0
       x <~ x + u
       u <~ u + 0 * pressure(u)
@@ -261,6 +261,59 @@ test("reflex + pilot: after the reflex fades, the pilot lands alone", () => {
   const alone = speeds.slice(62); // reflex strength is 0 from landing 60 on
   assert.ok(Math.max(...alone) < 1, `pilot alone: ${alone.map((v) => v.toFixed(2))}`);
   assert.ok(w.get("w_speed") < 0, "falling faster means more throttle");
+});
+
+test("a spring is feedback with no names: <= (a - b)^2 / 2", () => {
+  const run = (line: string) => {
+    const w = World.fromSource(`
+      yielding stream a = 0
+      yielding stream b = 10
+      stream c = 4
+      a, b <~ self - 0.1 * pressure(self)
+      ${line}
+    `);
+    w.run(50);
+    return [w.get("a"), w.get("b"), w.get("c")];
+  };
+  assert.deepEqual(run("<= (a + c - b)^2 / 2 within 5"), run("a + c <=> b within 5"));
+});
+
+test("pressure stops only at yielding streams, and only they can feel it", () => {
+  assert.match(compileError("stream w = 0\nw <= w^2").message, /'w' doesn't yield/);
+  assert.match(compileError("stream w = 0\nw <~ w - pressure(w)").message, /'w' doesn't yield/);
+  assert.match(compileError("stream x = 0\n<= x^2").message, /nothing upstream of this feedback yields/);
+});
+
+test("clocks own their tick length", () => {
+  const w = World.fromSource(`
+    clock sim every 0.02 seconds
+    clock slow every 5 sim
+    stream t = 0
+    t <~ t + sim.dt
+    big = slow.dt
+  `);
+  w.run(50);
+  assert.ok(Math.abs(w.get("t") - 1) < 1e-12);
+  assert.ok(Math.abs(w.get("big") - 0.1) < 1e-12);
+  assert.match(compileError("clock sim\nx = sim.dt").message, /no tick length/);
+  assert.match(compileError("clock a\nclock b").message, /only be one heartbeat/);
+});
+
+test("'within N seconds' is measured in heartbeats of the clock", () => {
+  const src = (w: string) => `
+    clock sim every 0.5 seconds
+    yielding stream u = 1
+    stream x = 0
+    x <~ x + u
+    u <~ u + 0 * pressure(u)
+    x <=> 0 ${w}
+  `;
+  const a = World.fromSource(src("within 1.5 seconds"));
+  const b = World.fromSource(src("within 3"));
+  a.run(20);
+  b.run(20);
+  assert.deepEqual(a.streams(), b.streams());
+  assert.match(compileError("yielding stream u = 0\nu <~ u - pressure(u)\nu <=> 1 within 2 seconds").message, /how long a heartbeat is/);
 });
 
 test("the solver rocket settles on the suicide-burn height", () => {

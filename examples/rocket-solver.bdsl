@@ -18,14 +18,13 @@
 //       ignite <= (height / 10)^2 + (velocity / 10)^2 on done
 //     It gets very close, then keeps getting kicked out again. Why?
 
-clock sim
-dt = 0.02
+clock sim every 0.02 seconds
 gravity = 9.8
 max_thrust = 25
 
 // ── the unknown: a mass on a spring ───────────────────────────
-stream ignite = 80                   // light the engine below this height
-stream drift  = 0                    // how fast our guess is moving
+yielding stream ignite = 80          // light the engine below this height
+stream drift = 0                     // how fast our guess is moving
 mass    = 20
 damping = 0.7
 
@@ -34,8 +33,8 @@ throttle = sigmoid((ignite - height) / 2)
 
 stream height   = 100
 stream velocity = 0
-velocity <~ velocity + (max_thrust * throttle - gravity) * dt
-height   <~ height + velocity * dt
+velocity <~ velocity + (max_thrust * throttle - gravity) * sim.dt
+height   <~ height + velocity * sim.dt
 
 // The attempt ends when the rocket hits the ground, or when it stops
 // falling above it. Either way, whatever is left over is the miss.

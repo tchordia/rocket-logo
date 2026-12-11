@@ -16,20 +16,19 @@
 //   - make the reflex fade faster (landed / 10): a few rough landings, then
 //     the pilot catches up. Why rough?
 
-clock sim
-dt = 0.02
+clock sim every 0.02 seconds
 gravity = 9.8
 max_thrust = 25
 
 // ── slow: the pilot learns a rule ─────────────────────────────
-stream w_height = 0
-stream w_speed  = 0
-stream bias     = 0
+yielding stream w_height = 0
+yielding stream w_speed  = 0
+yielding stream bias     = 0
 pilot = sigmoid(w_height * height / 100 + w_speed * velocity / 10 + bias)
 w_height, w_speed, bias <~ self - 0.002 * pressure(self)
 
 // ── fast: the reflex fixes this moment ────────────────────────
-stream reflex = 0
+yielding stream reflex = 0
 strength = 0.3 * max(0, 1 - landed / 60)    // fades out over 60 landings
 reflex <~ -strength * pressure(reflex)
 
@@ -38,12 +37,12 @@ throttle = clamp(pilot + reflex, 0, 1)
 // ── the rocket ────────────────────────────────────────────────
 stream height   = 100
 stream velocity = 0
-velocity <~ velocity + (max_thrust * throttle - gravity) * dt
-height   <~ height + velocity * dt
+velocity <~ velocity + (max_thrust * throttle - gravity) * sim.dt
+height   <~ height + velocity * sim.dt
 
 // ── the springs pull on everything that yields: both of the above ──
-height / 20   <=> 0 within 100
-velocity / 10 <=> 0 within 100
+height / 20   <=> 0 within 2 seconds
+velocity / 10 <=> 0 within 2 seconds
 
 // ── the hand: start again from a random height and speed ──────
 clock landed when height < 0.1

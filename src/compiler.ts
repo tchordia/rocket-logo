@@ -1,4 +1,4 @@
-import { BdslError, type Expr, type Pos, type Ref, type Stmt } from "./ast.ts";
+import { BdslError, type Expr, type Pos, type Ref, type Stmt, type Within } from "./ast.ts";
 import * as d from "./diff.ts";
 import { parse } from "./parser.ts";
 
@@ -25,13 +25,15 @@ export interface ClockDef {
    * involved, so pressure can flow through *when* an event happened.
    */
   crossing: Crossing | null;
+  /** Seconds per tick, if known (`clock sim every 0.02 seconds`). */
+  dt: number | null;
 }
 export type Crossing = (now: Ctx, before: Ctx) => d.V;
 export interface StreamDef {
   name: string;
   init: Fn;
-  /** Receives feedback: its ticks are where pressure stops. */
-  isTarget: boolean;
+  /** Declared `yielding`: gives way to pressure, and pressure stops at it. */
+  yields: boolean;
   /** Its history matters for some feedback, so keep the graph behind it. */
   keepsHistory: boolean;
 }
@@ -112,17 +114,41 @@ class Compiler {
     this.checkDefineCycles();
 
     const p = this.prog;
+    const bases = this.stmts.filter((s) => s.kind === "clock" && s.trigger.kind === "base");
+    if (bases.length > 1) {
+      throw new BdslError("there can only be one heartbeat for now. For a slower clock, use 'clock NAME every N heartbeat'", bases[1].pos);
+    }
     if (!p.clocks.some((c) => c.kind === "base")) {
       // Every program has a heartbeat. If none is named, it's called `tick`.
-      if (this.names.has("tick")) throw new BdslError("'tick' is used, so declare a base clock with 'clock NAME'", this.names.get("tick")!.pos);
+      if (this.names.has("tick")) throw new BdslError("'tick' is used, so declare a heartbeat with 'clock NAME'", this.names.get("tick")!.pos);
       this.bind("tick", { kind: "clock", index: p.clocks.length }, { line: 1, col: 1 });
-      p.clocks.push({ name: "tick", kind: "base", every: 0, parent: -1, cond: null, crossing: null });
+      p.clocks.push({ name: "tick", kind: "base", every: 0, parent: -1, cond: null, crossing: null, dt: null });
     }
-    const heartbeat = p.clocks.findIndex((c) => c.kind === "base");
+    this.heartbeat = p.clocks.findIndex((c) => c.kind === "base");
+    const heartbeat = this.heartbeat;
     p.rules = p.clocks.map(() => []);
     p.feedback = p.clocks.map(() => []);
 
-    const springs: Extract<Stmt, { kind: "spring" }>[] = [];
+    // Clocks first: how they count each other, and how long their ticks are.
+    for (const s of this.stmts) {
+      if (s.kind !== "clock" || s.trigger.kind !== "every") continue;
+      const self = this.lookupClock({ name: s.name, pos: s.pos });
+      p.clocks[self].parent = this.lookupClock(s.trigger.parent);
+      if (this.dependsOn(p.clocks[self].parent, self)) {
+        throw new BdslError(`clock '${s.name}' can't count its own ticks`, s.trigger.parent.pos);
+      }
+    }
+    const dtOf = (c: number): number | null => {
+      const clock = p.clocks[c];
+      if (clock.kind !== "every") return clock.dt;
+      const parent = dtOf(clock.parent);
+      return parent === null ? null : parent * clock.every;
+    };
+    p.clocks.forEach((c, i) => (c.dt = dtOf(i)));
+
+    // Feedback without names (and springs) push on whatever yields
+    // upstream, which needs every rule's reads: compiled after the rest.
+    const upstreamFeedback: Extract<Stmt, { kind: "feedback" | "spring" }>[] = [];
 
     // Second pass: compile bodies now that every name is known.
     this.defineExprs.forEach((e, i) => (p.defines[i].fn = this.expr(e, null)));
@@ -130,12 +156,6 @@ class Compiler {
       switch (s.kind) {
         case "clock": {
           const c = p.clocks[this.lookupClock({ name: s.name, pos: s.pos })];
-          if (s.trigger.kind === "every") {
-            c.parent = this.lookupClock(s.trigger.parent);
-            if (this.dependsOn(c.parent, this.lookupClock({ name: s.name, pos: s.pos }))) {
-              throw new BdslError(`clock '${s.name}' can't count its own ticks`, s.trigger.parent.pos);
-            }
-          }
           if (s.trigger.kind === "when") {
             c.cond = this.expr(s.trigger.cond, null, true);
             c.crossing = this.crossing(s.trigger.cond);
@@ -159,14 +179,22 @@ class Compiler {
           break;
         }
         case "feedback": {
+          if (!s.targets.length) {
+            upstreamFeedback.push(s);
+            break;
+          }
           const clock = s.clock ? this.lookupClock(s.clock) : heartbeat;
-          const targets = s.targets.map((t) => this.lookupStream(t));
-          for (const t of targets) p.streams[t].isTarget = true;
-          p.feedback[clock].push({ targets, fn: this.expr(s.expr, null), source: s.targets.map((t) => t.name).join(", "), within: s.within });
+          const targets = s.targets.map((t) => this.yieldingStream(t, "feel feedback"));
+          p.feedback[clock].push({
+            targets,
+            fn: this.expr(s.expr, null),
+            source: s.targets.map((t) => t.name).join(", "),
+            within: this.within(s.within),
+          });
           break;
         }
         case "spring":
-          springs.push(s); // needs every rule's reads: handled below
+          upstreamFeedback.push(s);
           break;
         case "watch": {
           const clock = s.clock ? this.lookupClock(s.clock) : heartbeat;
@@ -192,95 +220,76 @@ class Compiler {
           break;
       }
     }
-    for (const s of springs) this.spring(s, s.clock ? this.lookupClock(s.clock) : heartbeat);
+    for (const s of upstreamFeedback) this.pushUpstream(s, s.clock ? this.lookupClock(s.clock) : heartbeat);
     this.markHistory();
     return p;
   }
 
+  private heartbeat = 0;
+
   /**
-   * A spring `a <=> b` stores energy ½(a - b)². Its pressure flows into every
-   * stream upstream of either end that *yields*: one whose pressure some
-   * rule listens to. If both ends have something soft behind them, both move.
+   * Feedback with no names pushes on every yielding stream upstream of it.
+   * A spring `a <=> b` is exactly that, with the loss ½(a - b)²: if both
+   * ends have something yielding behind them, both move.
    */
-  private spring(s: Extract<Stmt, { kind: "spring" }>, clock: number): void {
+  private pushUpstream(s: Extract<Stmt, { kind: "feedback" | "spring" }>, clock: number): void {
     const p = this.prog;
     const reads = new Set<number>();
-    const l = this.expr(s.left, null, false, reads);
-    const r = this.expr(s.right, null, false, reads);
-
-    // Everything upstream of the spring, through rules and definitions.
-    const upstream = new Set(reads);
-    const queue = [...reads];
-    while (queue.length) {
-      for (const x of this.ruleReads.get(queue.pop()!) ?? []) {
-        if (!upstream.has(x)) {
-          upstream.add(x);
-          queue.push(x);
-        }
-      }
-    }
-    const yielding = this.yielding();
-    const targets = [...upstream].filter((x) => yielding.has(x)).sort((a, b) => a - b);
-    if (!targets.length) {
-      throw new BdslError(
-        "nothing upstream of this spring can yield. A stream yields when a rule listens to its pressure, e.g. x <~ x - 0.1 * pressure(x)",
-        s.pos,
-      );
-    }
-    for (const t of targets) p.streams[t].isTarget = true;
-    const half = d.constant(0.5);
-    p.feedback[clock].push({
-      targets,
-      fn: (ctx) => {
+    let fn: Fn;
+    let source: string;
+    if (s.kind === "spring") {
+      const l = this.expr(s.left, null, false, reads);
+      const r = this.expr(s.right, null, false, reads);
+      const half = d.constant(0.5);
+      fn = (ctx) => {
         const gap = d.sub(l(ctx), r(ctx));
         return d.mul(half, d.mul(gap, gap));
-      },
-      source: `${exprText(s.left)} <=> ${exprText(s.right)}`,
-      within: s.within,
-    });
+      };
+      source = `${exprText(s.left)} <=> ${exprText(s.right)}`;
+    } else {
+      fn = this.expr(s.expr, null, false, reads);
+      source = `<= ${exprText(s.expr)}`;
+    }
+
+    // Everything upstream, through rules and definitions. Pressure can't
+    // pass through a yielding stream, so the search stops at those too.
+    const upstream = new Set<number>();
+    const queue = [...reads];
+    while (queue.length) {
+      const x = queue.pop()!;
+      if (upstream.has(x)) continue;
+      upstream.add(x);
+      if (!p.streams[x].yields) queue.push(...(this.ruleReads.get(x) ?? []));
+    }
+    const targets = [...upstream].filter((x) => p.streams[x].yields).sort((a, b) => a - b);
+    if (!targets.length) {
+      const what = s.kind === "spring" ? "this spring" : "this feedback";
+      throw new BdslError(`nothing upstream of ${what} yields. Mark what should give way: 'yielding stream NAME = ...'`, s.pos);
+    }
+    p.feedback[clock].push({ targets, fn, source, within: this.within(s.within) });
   }
 
-  private yieldingCache: Set<number> | null = null;
-
-  /** Streams whose pressure some rule reads (directly or via definitions). */
-  private yielding(): Set<number> {
-    if (this.yieldingCache) return this.yieldingCache;
-    const out = new Set<number>();
-    const seen = new Set<number>();
-    const scan = (e: Expr, self: number | null): void => {
-      switch (e.kind) {
-        case "name": {
-          const b = this.names.get(e.name);
-          if (b?.kind === "define" && !seen.has(b.index)) {
-            seen.add(b.index);
-            scan(this.defineExprs[b.index], null);
-          }
-          return;
-        }
-        case "neg":
-          return scan(e.arg, self);
-        case "binary":
-          scan(e.left, self);
-          return scan(e.right, self);
-        case "call": {
-          const a = e.args[0];
-          if (e.callee === "pressure" && a?.kind === "name") {
-            if (a.name === "self" && self !== null) out.add(self);
-            const b = this.names.get(a.name);
-            if (b?.kind === "stream") out.add(b.index);
-          }
-          e.args.forEach((x) => scan(x, self));
-          return;
-        }
-        case "num":
-          return;
-      }
-    };
-    for (const s of this.stmts) {
-      if (s.kind === "rule") for (const t of s.targets) scan(s.expr, this.names.get(t.name)?.index ?? null);
+  /** `within` in heartbeats. */
+  private within(w: Within | null): number | null {
+    if (!w) return null;
+    if (!w.seconds) return w.amount;
+    const dt = this.prog.clocks[this.heartbeat].dt;
+    if (dt === null) {
+      throw new BdslError(
+        `'within ${w.amount} seconds' needs to know how long a heartbeat is: 'clock ${this.prog.clocks[this.heartbeat].name} every 0.02 seconds'`,
+        w.pos,
+      );
     }
-    this.yieldingCache = out;
-    return out;
+    return Math.max(1, Math.round(w.amount / dt));
+  }
+
+  /** A stream that must be yielding to be used this way. */
+  private yieldingStream(ref: Ref, purpose: string): number {
+    const s = this.lookupStream(ref);
+    if (!this.prog.streams[s].yields) {
+      throw new BdslError(`'${ref.name}' doesn't yield, so it can't ${purpose}. Declare it 'yielding stream ${ref.name} = ...'`, ref.pos);
+    }
+    return s;
   }
 
   // ── names ──────────────────────────────────────────────────────────────
@@ -299,10 +308,18 @@ class Compiler {
     for (const s of this.stmts) {
       if (s.kind === "clock") {
         this.bind(s.name, { kind: "clock", index: p.clocks.length }, s.pos);
-        p.clocks.push({ name: s.name, kind: s.trigger.kind, every: s.trigger.kind === "every" ? s.trigger.n : 0, parent: -1, cond: null, crossing: null });
+        p.clocks.push({
+          name: s.name,
+          kind: s.trigger.kind,
+          every: s.trigger.kind === "every" ? s.trigger.n : 0,
+          parent: -1,
+          cond: null,
+          crossing: null,
+          dt: s.trigger.kind === "base" ? s.trigger.dt : null,
+        });
       } else if (s.kind === "stream") {
         this.bind(s.name, { kind: "stream", index: p.streams.length }, s.pos);
-        p.streams.push({ name: s.name, init: () => d.zero(), isTarget: false, keepsHistory: false });
+        p.streams.push({ name: s.name, init: () => d.zero(), yields: s.yields, keepsHistory: false });
       } else if (s.kind === "define") {
         this.bind(s.name, { kind: "define", index: p.defines.length }, s.pos);
         p.defines.push({ name: s.name, fn: () => d.zero() });
@@ -360,7 +377,7 @@ class Compiler {
   private markHistory(): void {
     const streams = this.prog.streams;
     // reaches[s]: some target is upstream of s
-    const reaches = streams.map((s) => s.isTarget);
+    const reaches = streams.map((s) => s.yields);
     for (let changed = true; changed; ) {
       changed = false;
       for (const [s, reads] of this.ruleReads) {
@@ -370,7 +387,7 @@ class Compiler {
         }
       }
     }
-    streams.forEach((s, i) => (s.keepsHistory = reaches[i] && !s.isTarget));
+    streams.forEach((s, i) => (s.keepsHistory = reaches[i] && !s.yields));
   }
 
   // ── expressions ────────────────────────────────────────────────────────
@@ -403,6 +420,20 @@ class Compiler {
           return (ctx) => ctx.define(b.index);
         }
         return (ctx) => d.constant(ctx.clockCount(b.index));
+      }
+      case "member": {
+        const b = this.lookup(e.object);
+        if (b.kind !== "clock" || e.field !== "dt") {
+          throw new BdslError(`'${e.object.name}.${e.field}' isn't something BDSL knows. Clocks have '.dt' (seconds per tick)`, e.pos);
+        }
+        const dt = this.prog.clocks[b.index].dt;
+        if (dt === null) {
+          const c = this.prog.clocks[b.index];
+          const hint = c.kind === "when" ? "events don't tick regularly" : `declare 'clock ${c.name} every 0.02 seconds'`;
+          throw new BdslError(`'${c.name}' has no tick length: ${hint}`, e.pos);
+        }
+        const c = d.constant(dt);
+        return () => c;
       }
       case "neg": {
         const a = recur(e.arg);
@@ -491,8 +522,11 @@ class Compiler {
       arity(1);
       const a = e.args[0];
       if (a.kind !== "name") throw new BdslError("'pressure' takes the name of a stream", a.pos);
-      const s = a.name === "self" ? self : this.lookupStream(a);
-      if (s === null) throw new BdslError("'self' only means something inside a rule ('<~')", a.pos);
+      if (a.name === "self" && self === null) throw new BdslError("'self' only means something inside a rule ('<~')", a.pos);
+      const s = a.name === "self" ? self! : this.yieldingStream(a, "feel pressure");
+      if (!this.prog.streams[s].yields) {
+        throw new BdslError(`'${this.prog.streams[s].name}' doesn't yield, so it never feels pressure. Declare it 'yielding stream'`, a.pos);
+      }
       // Pressure is a measurement, not part of the graph: no gradient flows through it.
       return (ctx) => d.constant(ctx.pressure(s));
     }
@@ -530,6 +564,9 @@ function walk(e: Expr, visit: (n: Extract<Expr, { kind: "name" }>) => void): voi
     case "neg":
       walk(e.arg, visit);
       return;
+    case "member":
+    case "num":
+      return;
     case "binary":
       walk(e.left, visit);
       walk(e.right, visit);
@@ -556,5 +593,7 @@ export function exprText(e: Expr): string {
     }
     case "call":
       return `${e.callee}(${e.args.map(exprText).join(", ")})`;
+    case "member":
+      return `${e.object.name}.${e.field}`;
   }
 }

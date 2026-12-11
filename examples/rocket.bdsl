@@ -11,15 +11,14 @@
 //   - change `rate`, or make it a constant
 //   - give the pilot a new sense (time? height * velocity?)
 
-clock sim                          // the heartbeat: one step of physics
-dt = 0.02
+clock sim every 0.02 seconds       // the heartbeat: one step of physics
 gravity = 9.8
 max_thrust = 25
 
 // ── the learner ───────────────────────────────────────────────
-stream w_height = 0
-stream w_speed  = 0
-stream bias     = -1        // start a little below hover: the rocket falls
+yielding stream w_height = 0
+yielding stream w_speed  = 0
+yielding stream bias     = -1   // start a little below hover: the rocket falls
 
 throttle = sigmoid(w_height * height / 100 + w_speed * velocity / 10 + bias)
 
@@ -28,9 +27,9 @@ stream height   = 100
 stream velocity = 0
 stream time     = 0
 
-velocity <~ velocity + (max_thrust * throttle - gravity) * dt
-height   <~ height + velocity * dt
-time     <~ time + dt
+velocity <~ velocity + (max_thrust * throttle - gravity) * sim.dt
+height   <~ height + velocity * sim.dt
+time     <~ time + sim.dt
 
 // ── events are streams too ────────────────────────────────────
 clock landed when height < 0 or time > 30

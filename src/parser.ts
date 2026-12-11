@@ -1,21 +1,23 @@
-import { BdslError, type BinaryOp, type ClockTrigger, type Expr, type NamedArg, type Ref, type Stmt } from "./ast.ts";
+import { BdslError, type BinaryOp, type ClockTrigger, type Expr, type NamedArg, type Ref, type Stmt, type Within } from "./ast.ts";
 import { lex, type Token, type TokenKind } from "./lexer.ts";
 
 // Grammar (one statement per line):
 //
-//   clock NAME                          a base clock (the heartbeat)
+//   clock NAME [every DT seconds]       the heartbeat (DT seconds per tick)
 //   clock NAME every N OTHER            ticks once every N ticks of OTHER
 //   clock NAME when COND                an event: ticks whenever COND holds
-//   stream NAME = EXPR                  a stream and its starting value
+//   [yielding] stream NAME = EXPR       a stream and its starting value;
+//                                       yielding streams give way to pressure
 //   NAME = EXPR                         a definition, recomputed when read
 //   A, B <~ EXPR [on CLOCK]             how streams move when CLOCK ticks
-//   A, B <= EXPR [on CLOCK] [within N]  feedback: pressure into A and B
-//   EXPR <=> EXPR [on CLOCK] [within N] a spring: pressure into every
-//                                       stream upstream that listens for it
+//   [A, B] <= EXPR [on C] [within N]    feedback: pressure into A and B, or
+//                                       (no names) into whatever yields upstream
+//   EXPR <=> EXPR [on C] [within N]     a spring: <= (left - right)^2 / 2
+//                                       (N is heartbeats, or "N seconds")
 //   draw SHAPE(arg: EXPR, ...)          map stream values to the picture
 //   watch EXPR [on CLOCK] [as "label"]  chart a value over time
 
-const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as", "within"]);
+const KEYWORDS = new Set(["clock", "stream", "every", "when", "on", "and", "or", "draw", "watch", "as", "within", "yielding", "seconds"]);
 
 export function parse(source: string): Stmt[] {
   return new Parser(lex(source)).program();
@@ -82,11 +84,23 @@ class Parser {
       return { kind: "spring", left, right, clock, within, pos: t.pos };
     }
     if (this.atKeyword("clock")) return this.clockDecl();
-    if (this.atKeyword("stream")) {
+    if (this.atKeyword("stream") || this.atKeyword("yielding")) {
+      const yields = this.atKeyword("yielding");
+      if (yields) {
+        this.next();
+        if (!this.atKeyword("stream")) throw new BdslError("expected 'stream' after 'yielding'", this.peek().pos);
+      }
       this.next();
       const name = this.name("a stream name");
       this.expect("=", "'=' and a starting value");
-      return { kind: "stream", name: name.name, init: this.expr(false), pos: t.pos };
+      return { kind: "stream", name: name.name, init: this.expr(false), yields, pos: t.pos };
+    }
+    if (t.kind === "<=") {
+      // Feedback with no names: push on whatever yields upstream.
+      this.next();
+      const expr = this.expr(false);
+      const { clock, within } = this.feedbackOptions();
+      return { kind: "feedback", targets: [], expr, clock, within, pos: t.pos };
     }
     if (this.atKeyword("draw")) return this.drawStmt();
     if (this.atKeyword("watch")) {
@@ -130,8 +144,15 @@ class Parser {
   private clockDecl(): Stmt {
     const start = this.next();
     const name = this.name("a clock name");
-    let trigger: ClockTrigger = { kind: "base" };
-    if (this.atKeyword("every")) {
+    let trigger: ClockTrigger = { kind: "base", dt: null };
+    if (this.atKeyword("every") && this.peek(2).kind === "ident" && this.peek(2).text === "seconds") {
+      this.next();
+      const n = this.expect("num", "a number of seconds");
+      this.next();
+      const dt = Number(n.text);
+      if (!(dt > 0)) throw new BdslError("a clock's tick must last more than 0 seconds", n.pos);
+      trigger = { kind: "base", dt };
+    } else if (this.atKeyword("every")) {
       this.next();
       const n = this.expect("num", "a number of ticks");
       const count = Number(n.text);
@@ -170,16 +191,21 @@ class Parser {
   }
 
   /** `[on CLOCK] [within N]`, in either order. */
-  private feedbackOptions(): { clock: Ref | null; within: number | null } {
+  private feedbackOptions(): { clock: Ref | null; within: Within | null } {
     let clock: Ref | null = null;
-    let within: number | null = null;
+    let within: Within | null = null;
     for (;;) {
       if (!clock && this.atKeyword("on")) clock = this.onClock();
       else if (within === null && this.atKeyword("within")) {
         this.next();
-        const n = this.expect("num", "a number of heartbeats");
-        within = Number(n.text);
-        if (!Number.isInteger(within) || within < 1) throw new BdslError("'within' needs a whole number of at least 1", n.pos);
+        const n = this.expect("num", "a number of heartbeats or seconds");
+        const amount = Number(n.text);
+        const seconds = this.atKeyword("seconds");
+        if (seconds) this.next();
+        if (!(amount > 0) || (!seconds && !Number.isInteger(amount))) {
+          throw new BdslError("'within' needs a whole number of heartbeats, or a number of seconds", n.pos);
+        }
+        within = { amount, seconds, pos: n.pos };
       } else return { clock, within };
     }
   }
@@ -267,6 +293,11 @@ class Parser {
     }
     if (t.kind === "ident") {
       const ref = this.name("a value");
+      if (this.at(".")) {
+        this.next();
+        const field = this.expect("ident", "a field name, like 'dt'");
+        return { kind: "member", object: ref, field: field.text, pos: ref.pos };
+      }
       if (this.at("(")) {
         this.next();
         const args: Expr[] = [];

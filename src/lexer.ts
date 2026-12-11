@@ -15,6 +15,7 @@ export type TokenKind =
   | "<~"
   | "<=>"
   | "<="
+  | "."
   | "<"
   | ">"
   | "+"
@@ -29,7 +30,7 @@ export interface Token {
   pos: Pos;
 }
 
-const SYMBOLS: TokenKind[] = ["<~", "<=>", "<=", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/", "^"];
+const SYMBOLS: TokenKind[] = ["<~", "<=>", "<=", "(", ")", ",", ":", "=", ".", "<", ">", "+", "-", "*", "/", "^"];
 
 // After one of these, a line break does not end the statement, so long
 // expressions can be split across lines.

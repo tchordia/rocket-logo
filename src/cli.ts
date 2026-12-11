@@ -39,7 +39,7 @@ function main(argv: string[]): number {
   for (const c of world.clocks()) console.log(`  ${c.name.padEnd(16)} ${c.count}`);
   console.log("\nstreams" + " ".repeat(13) + "value        last pressure");
   for (const s of world.streams()) {
-    console.log(`  ${s.name.padEnd(16)} ${fmt(s.value).padEnd(12)} ${s.isTarget ? fmt(s.lastPressure) : ""}`);
+    console.log(`  ${s.name.padEnd(16)} ${fmt(s.value).padEnd(12)} ${s.yields ? fmt(s.lastPressure) : ""}`);
   }
   console.log("\nwatches (first → last, averaged in tenths)");
   for (const w of world.watches()) {

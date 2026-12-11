@@ -68,6 +68,7 @@
     .hl .b { color: #6fd6c6; }
     .hl .sh { color: #6fd6c6; }
     .hl .st { color: #f2f4f8; font-weight: 600; }
+    .hl .yl { color: #ffb547; font-weight: 600; }
     .hl .cl { color: #ff8fb8; }
     .hl .df { color: #a9b4c8; }
     .hl .err-line { display: inline-block; min-width: 100%; background: rgba(255,107,107,0.16); }
@@ -119,7 +120,7 @@
       <div>
         <div class="error" id="error"></div>
         <div class="legend hl">
-          <span><b class="st">stream</b></span><span><b class="cl">clock</b></span><span><b class="df">definition</b></span>
+          <span><b class="yl">yielding</b></span><span><b class="st">stream</b></span><span><b class="cl">clock</b></span><span><b class="df">definition</b></span>
           <span><b class="fwd">&lt;~</b> causes forward</span><span><b class="back">&lt;=</b> pressure back</span><span><b class="spr">&lt;=&gt;</b> spring</span>
         </div>
       </div>
@@ -131,7 +132,7 @@
         <div class="inspect">
           <h2>Streams</h2>
           <table id="streams"></table>
-          <div class="hint">orange: receives feedback · bar: pressure on its last move</div>
+          <div class="hint">orange: yields · bar: pressure it moved against last</div>
           <h2 style="margin-top:10px">Clocks</h2>
           <table id="clocks"></table>
         </div>

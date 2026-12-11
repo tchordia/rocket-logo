@@ -29,7 +29,17 @@ interface Doc {
   source: string;
   /** The example this tab started from, if any (it can be reset to it). */
   example?: string;
+  /** That example's source when this tab was made: tells edits apart from updates. */
+  original?: string;
 }
+
+/** Hashes of example versions shipped before tabs recorded `original`. */
+const SHIPPED = new Set(["r09oub", "1aestac", "1gd03dc", "1ei95ch", "hpkp6r", "10mdn60", "qt0jnh"]);
+const fnv = (s: string): string => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(36);
+};
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const source = $<HTMLTextAreaElement>("source");
@@ -86,9 +96,25 @@ function loadDocs(): Doc[] {
           d.title += " (old)";
         }
       }
+      // Examples that changed since the last visit: untouched tabs update;
+      // edited ones keep the edits in a tab of their own.
+      const docs: Doc[] = [];
+      for (const d of saved as Doc[]) {
+        docs.push(d);
+        const ex = EXAMPLES.find((e) => e.id === d.example);
+        if (!ex || d.source === ex.source) {
+          if (ex) d.original = ex.source;
+          continue;
+        }
+        const untouched = d.original !== undefined ? d.source === d.original : SHIPPED.has(fnv(d.source));
+        if (!untouched && d.original === ex.source) continue; // edited, example unchanged
+        if (!untouched) docs.push({ id: `doc-${fnv(d.id + d.source)}`, title: `${d.title} (your edits)`, source: d.source });
+        d.source = ex.source;
+        d.original = ex.source;
+      }
       // Examples added since the last visit get their own tabs.
-      const missing = EXAMPLES.filter((e) => !saved.some((d: Doc) => d.example === e.id));
-      return [...saved, ...missing.map(exampleDoc)];
+      const missing = EXAMPLES.filter((e) => !docs.some((d) => d.example === e.id));
+      return [...docs, ...missing.map(exampleDoc)];
     }
   } catch {
     /* fall through */
@@ -96,7 +122,7 @@ function loadDocs(): Doc[] {
   return EXAMPLES.map(exampleDoc);
 }
 function exampleDoc(e: (typeof EXAMPLES)[number]): Doc {
-  return { id: e.id, title: e.title, source: e.source, example: e.id };
+  return { id: e.id, title: e.title, source: e.source, example: e.id, original: e.source };
 }
 function saveDocs(): void {
   store.set("bdsl:docs", JSON.stringify(docs));
@@ -399,11 +425,11 @@ function draw(force: boolean): void {
   const maxP = Math.max(1e-12, ...streams.map((s) => Math.abs(s.lastPressure)));
   streamsEl.innerHTML = streams
     .map((s) => {
-      const p = s.isTarget ? s.lastPressure : 0;
+      const p = s.yields ? s.lastPressure : 0;
       const width = Math.round((Math.abs(p) / maxP) * 40);
       const color = p > 0 ? "var(--bad)" : "var(--good)";
-      const bar = s.isTarget ? `<span class="bar" style="width:${width}px;background:${color}"></span>` : "";
-      return `<tr class="${s.isTarget ? "target" : ""}"><td>${s.name}</td><td class="num">${fmt(s.value)}</td><td>${bar}</td></tr>`;
+      const bar = s.yields ? `<span class="bar" style="width:${width}px;background:${color}"></span>` : "";
+      return `<tr class="${s.yields ? "target" : ""}"><td>${s.name}</td><td class="num">${fmt(s.value)}</td><td>${bar}</td></tr>`;
     })
     .join("");
   clocksEl.innerHTML = world

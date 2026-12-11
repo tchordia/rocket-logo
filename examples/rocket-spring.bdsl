@@ -11,37 +11,35 @@
 //   - delete the velocity spring: what does a rocket on a bare spring do?
 //   - delete the height spring: why does it stop and hover?
 //   - make the height spring stiffer (height / 5): why does it now crash?
-//   - change `within`, how far back the springs reach. 25 comes down
-//     gently but slowly; 200 comes down fast.
+//   - change `within`, how far back the springs reach. 0.5 seconds comes
+//     down gently but slowly; 4 seconds comes down fast.
 //   - replace `trim` with 0.40: why does it hover just above the ground?
 //   - drop `trim` and give the throttle memory instead:
 //       throttle <~ clamp(throttle - 0.3 * pressure(throttle), 0, 1)
 
-clock sim
-dt = 0.02
+clock sim every 0.02 seconds
 gravity = 9.8
 max_thrust = 25
 
 // ── what can yield ────────────────────────────────────────────
-// A rule reads the throttle's pressure, so the throttle yields to the
-// springs. It responds right now; the trim soaks up the same pressure
-// slowly, and finds the hover throttle by itself.
-stream throttle = 0
-stream trim     = 0
+// The throttle yields to the springs, and responds right now. The trim
+// soaks up the same pressure slowly, and finds the hover throttle by itself.
+yielding stream throttle = 0
+stream trim = 0
 throttle <~ clamp(trim - 0.3 * pressure(throttle), 0, 1)
 trim     <~ trim - 0.005 * pressure(throttle)
 
 // ── the rocket ────────────────────────────────────────────────
 stream height   = 100
 stream velocity = 0
-velocity <~ velocity + (max_thrust * throttle - gravity) * dt
-height   <~ height + velocity * dt
+velocity <~ velocity + (max_thrust * throttle - gravity) * sim.dt
+height   <~ height + velocity * sim.dt
 
 // ── the springs ──────────────────────────────────────────────
 // Each tick, each spring pulls on everything upstream that yields,
-// reaching back 100 heartbeats (2 seconds).
-height / 20   <=> 0 within 100
-velocity / 10 <=> 0 within 100
+// reaching back 2 seconds.
+height / 20   <=> 0 within 2 seconds
+velocity / 10 <=> 0 within 2 seconds
 
 // ── the hand: once it's down, start again somewhere else ──────
 clock landed when height < 0.1

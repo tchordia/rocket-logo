@@ -5,7 +5,7 @@
 // Try: change the 0.05 (how strongly x responds), or the 3, or the
 // feedback itself — what happens with (x - 3)^4? With abs(x - 3)?
 
-stream x = 0.5
+yielding stream x = 0.5           // yielding: x gives way to pressure
 
 x <= (x - 3)^2                     // feedback: pressure into x
 x <~ x - 0.05 * pressure(x)        // response: x moves against the pressure

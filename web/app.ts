@@ -10,6 +10,7 @@ import { World } from "../src/runtime.ts";
 import { highlight } from "./highlight.ts";
 import { drawChart, fmt, WorldRenderer } from "./render.ts";
 import oneStream from "../examples/one-stream.bdsl";
+import rocketAdaptive from "../examples/rocket-adaptive.bdsl";
 import rocketSolver from "../examples/rocket-solver.bdsl";
 import rocketSpring from "../examples/rocket-spring.bdsl";
 import rocket from "../examples/rocket.bdsl";
@@ -17,6 +18,7 @@ import rocket from "../examples/rocket.bdsl";
 const EXAMPLES: { id: string; title: string; source: string }[] = [
   { id: "rocket", title: "rocket · learner", source: rocket },
   { id: "rocket-springs", title: "rocket · spring", source: rocketSpring },
+  { id: "rocket-adaptive", title: "rocket · reflex + pilot", source: rocketAdaptive },
   { id: "rocket-solver", title: "rocket · solver", source: rocketSolver },
   { id: "one-stream", title: "one stream", source: oneStream },
 ];
@@ -77,6 +79,13 @@ function loadDocs(): Doc[] {
   try {
     const saved = JSON.parse(store.get("bdsl:docs") ?? "null");
     if (Array.isArray(saved) && saved.length && saved.every((d) => typeof d?.id === "string" && typeof d?.source === "string")) {
+      // A tab whose example no longer exists becomes a plain tab, marked old.
+      for (const d of saved as Doc[]) {
+        if (d.example && !EXAMPLES.some((e) => e.id === d.example)) {
+          delete d.example;
+          d.title += " (old)";
+        }
+      }
       // Examples added since the last visit get their own tabs.
       const missing = EXAMPLES.filter((e) => !saved.some((d: Doc) => d.example === e.id));
       return [...saved, ...missing.map(exampleDoc)];

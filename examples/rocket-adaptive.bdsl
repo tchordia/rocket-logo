@@ -1,0 +1,64 @@
+// The rocket with a reflex AND a pilot that learns, both pulled by springs.
+//
+// Two things yield to the same springs:
+//   - a fast reflex, with no memory: it fixes *this* moment
+//   - the pilot's weights, slowly: they learn whatever would have made the
+//     reflex unnecessary
+// The reflex keeps early flights safe while the pilot is clueless, and
+// fades as the pilot gains experience. After 60 landings the pilot flies
+// alone.
+//
+// Things to try:
+//   - never fade the reflex (strength = 0.3): watch "reflex effort" shrink
+//     as the pilot takes over the work
+//   - stop the pilot learning (0 instead of 0.002): why does it never land,
+//     even while the reflex is strong?
+//   - make the reflex fade faster (landed / 10): a few rough landings, then
+//     the pilot catches up. Why rough?
+
+clock sim
+dt = 0.02
+gravity = 9.8
+max_thrust = 25
+
+// ── slow: the pilot learns a rule ─────────────────────────────
+stream w_height = 0
+stream w_speed  = 0
+stream bias     = 0
+pilot = sigmoid(w_height * height / 100 + w_speed * velocity / 10 + bias)
+w_height, w_speed, bias <~ self - 0.002 * pressure(self)
+
+// ── fast: the reflex fixes this moment ────────────────────────
+stream reflex = 0
+strength = 0.3 * max(0, 1 - landed / 60)    // fades out over 60 landings
+reflex <~ -strength * pressure(reflex)
+
+throttle = clamp(pilot + reflex, 0, 1)
+
+// ── the rocket ────────────────────────────────────────────────
+stream height   = 100
+stream velocity = 0
+velocity <~ velocity + (max_thrust * throttle - gravity) * dt
+height   <~ height + velocity * dt
+
+// ── the springs pull on everything that yields: both of the above ──
+height / 20   <=> 0 within 100
+velocity / 10 <=> 0 within 100
+
+// ── the hand: start again from a random height and speed ──────
+clock landed when height < 0.1
+height   <~ 40 + 120 * random() on landed
+velocity <~ -25 * random() on landed
+
+// ── the picture ──────────────────────────────────────────────
+draw camera(y: 80, size: 190)
+draw ground(y: 0)
+draw pad(x: 0, y: 0, width: 16)
+draw spring(x1: 0, y1: 0, x2: 0, y2: height, tension: height / 20)
+draw rocket(x: 0, y: height, flame: throttle, size: 14)
+
+watch abs(velocity) on landed as "touchdown speed"
+watch strength on landed as "reflex strength"
+watch abs(reflex) as "reflex effort"
+watch w_speed on landed
+watch w_height on landed

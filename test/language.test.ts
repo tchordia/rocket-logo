@@ -253,6 +253,16 @@ test("the spring rocket comes to rest on the ground", () => {
   assert.ok(speeds.every((v) => v < 0.1), `touchdowns ${speeds}`);
 });
 
+test("reflex + pilot: after the reflex fades, the pilot lands alone", () => {
+  const w = World.fromSource(example("rocket-adaptive.bdsl"), { seed: 2 });
+  w.run(200000);
+  const speeds = w.watches().find((s) => s.label === "touchdown speed")!.values;
+  assert.ok(speeds.length > 65, `${speeds.length} landings`);
+  const alone = speeds.slice(62); // reflex strength is 0 from landing 60 on
+  assert.ok(Math.max(...alone) < 1, `pilot alone: ${alone.map((v) => v.toFixed(2))}`);
+  assert.ok(w.get("w_speed") < 0, "falling faster means more throttle");
+});
+
 test("the solver rocket settles on the suicide-burn height", () => {
   const w = World.fromSource(example("rocket-solver.bdsl"));
   w.run(40000);

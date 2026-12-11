@@ -18,6 +18,7 @@ The playground has a tab per program. **+ duplicate** copies the current tab so 
 - `one-stream.bdsl`: rung 1. One number, one piece of feedback.
 - `rocket.bdsl`: a **learner**. A three-weight pilot learns, over hundreds of noisy attempts, to land from any height.
 - `rocket-spring.bdsl`: the same rocket **pinned to the ground by springs**. `height <=> 0` and `velocity <=> 0` pull on the throttle at every moment, and a controller falls out of the wiring: the rocket comes to rest on the pad in one flight, with nothing learned.
+- `rocket-adaptive.bdsl`: a fast **reflex** and a slow **pilot** both yield to the same springs. The reflex fixes each moment; the pilot's weights learn whatever would have made the reflex unnecessary. The reflex fades out over 60 landings, and the pilot then flies alone.
 - `rocket-solver.bdsl`: the same rocket wired as a **solver** between attempts. One unknown (when to light the engine) is a damped mass on one spring and settles onto the answer. Swap in a Newton step and it solves in about 3 attempts.
 
 ## The seed language

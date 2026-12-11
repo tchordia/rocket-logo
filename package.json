@@ -1,0 +1,19 @@
+{
+  "name": "bdsl",
+  "version": "0.0.1",
+  "private": true,
+  "description": "A first language for differentiable programming: streams and feedback.",
+  "type": "module",
+  "scripts": {
+    "dev": "esbuild web/app.ts --bundle --format=esm --outdir=web/dist --loader:.bdsl=text --servedir=web --serve=8000",
+    "build": "esbuild web/app.ts --bundle --format=esm --outdir=web/dist --loader:.bdsl=text --minify",
+    "bdsl": "node src/cli.ts",
+    "typecheck": "tsc",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}

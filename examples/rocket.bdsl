@@ -1,0 +1,60 @@
+// A rocket learning to land.
+//
+// The pilot is three numbers. It doesn't know how to land; it only feels
+// pressure at the end of each attempt, and moves a little against it.
+// Nothing here says "if too low, fire harder".
+//
+// Things to try:
+//   - remove the height term from the feedback: what does it learn?
+//   - change `rate`, or make it a constant
+//   - give the pilot a new sense (time? height * velocity?)
+
+clock sim                          // the heartbeat: one step of physics
+dt = 0.02
+gravity = 9.8
+max_thrust = 25
+
+// ── the learner ───────────────────────────────────────────────
+stream w_height = 0
+stream w_speed  = 0
+stream bias     = -1        // start a little below hover: the rocket falls
+
+throttle = sigmoid(w_height * height / 100 + w_speed * velocity / 10 + bias)
+
+// ── the rocket ────────────────────────────────────────────────
+stream height   = 100
+stream velocity = 0
+stream time     = 0
+
+velocity <~ velocity + (max_thrust * throttle - gravity) * dt
+height   <~ height + velocity * dt
+time     <~ time + dt
+
+// ── events are streams too ────────────────────────────────────
+clock landed when height < 0 or time > 30
+
+// ── feedback: what a good landing means ───────────────────────
+w_height, w_speed, bias <= (velocity / 10)^2 + (height / 100)^2 on landed
+
+// ── the learner responds, once per attempt ───────────────────
+// `landed` is a stream too: it counts attempts, so the steps can
+// get gentler as the pilot gains experience.
+rate = 0.01 / (1 + landed / 150)
+w_height, w_speed, bias <~ self - rate * pressure(self) on landed
+
+// ── the programmer's hand puts the rocket back ────────────────
+height   <~ 40 + 120 * random() on landed
+velocity <~ 0 on landed
+time     <~ 0 on landed
+
+// ── the picture ──────────────────────────────────────────────
+draw camera(y: 80, size: 190)
+draw ground(y: 0)
+draw pad(x: 0, y: 0, width: 16)
+draw rocket(x: 0, y: height, flame: throttle, size: 14)
+
+watch throttle
+watch velocity
+watch abs(velocity) on landed as "touchdown speed"
+watch w_speed on landed
+watch w_height on landed

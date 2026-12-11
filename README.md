@@ -1,1 +1,57 @@
-# spreadsheet
+# BDSL
+
+A first language for differentiable programming. **Streams** and **feedback** are the only basic ideas: you build a learner, give it feedback, and watch it learn. See [VISION.md](VISION.md) for the why.
+
+This is the **seed**: a small language, a compiler and runtime in TypeScript, and a playground that maps stream values to a picture of the world.
+
+```sh
+npm install
+npm run dev          # playground at http://localhost:8000
+npm test
+npm run bdsl -- run examples/rocket.bdsl --steps 400000   # headless
+```
+
+## The seed language
+
+```text
+// Rung 1: one stream.
+stream x = 0.5
+
+x <= (x - 3)^2                     // feedback: pressure into x
+x <~ x - 0.05 * pressure(x)        // response: x moves against the pressure
+
+watch x
+```
+
+| Statement | Meaning |
+| :--- | :--- |
+| `stream x = 0.5` | A **stream**: a value that moves over time. Weights, positions and counters are all streams. |
+| `y = x * 2` | A **definition**, recomputed whenever it's read (forward propagation). |
+| `x <~ EXPR [on C]` | A **rule**: when clock `C` ticks, `x` becomes `EXPR`. All rules on one clock move together, computed from the old values. |
+| `a, b <= EXPR [on C]` | **Feedback**: when `C` ticks, `EXPR` is a loss, and pressure flows backward through everything that produced it into `a` and `b`. |
+| `pressure(x)` | The pressure that has built up on `x` since it last moved. Reading it is how a stream *responds*: gradient descent is just `x <~ x - rate * pressure(x)`. |
+| `a, b <~ self - 0.1 * pressure(self)` | `self` means each target in turn. |
+| `clock sim` | A base clock, the heartbeat. If you don't declare one, there's a clock called `tick`. |
+| `clock think every 10 sim` | Ticks once every 10 ticks of `sim`. |
+| `clock landed when h < 0 or t > 30` | An **event** is a clock too: it ticks whenever its condition holds. Comparisons are only allowed here, so everything else stays smooth. |
+| `landed` (in an expression) | A clock reads as its tick count. |
+| `draw rocket(x: 0, y: h, flame: f)` | Map values to the picture. Shapes: `camera`, `ground`, `pad`, `rocket`, `circle`, `line`, `planet`. |
+| `watch EXPR [on C] [as "label"]` | Chart a value every time `C` ticks. Watch on an event clock to see learning across attempts. |
+
+Built-ins: `sigmoid tanh exp log sqrt sin cos softplus relu abs min max clamp random pi e`.
+
+### Training vs. inference is clock wiring
+
+There's no training mode. In `examples/rocket.bdsl` the pilot's weights move `on landed`. Delete that rule and the pilot is frozen: same program, inference only. Add `clock batch every 5 landed` and move the weights `on batch`, and the pilot learns from five attempts' worth of pressure at once. (That pressure is summed, so divide the rate by 5 or it overshoots. Batching in the rocket also learns more slowly, which is a good thing to explore.)
+
+## How it works
+
+- `src/lexer.ts`, `src/parser.ts`: source to AST.
+- `src/compiler.ts`: resolves names, checks the program, and compiles each expression into a closure. It also works out which streams sit between feedback and its targets (only those keep history).
+- `src/diff.ts`: reverse-mode differentiation over scalars. Each value remembers its parents. Feedback walks backward and stops at the target streams' ticks, summing the pressure on each.
+- `src/runtime.ts`: clocks tick, feedback becomes pressure, rules move streams. History older than a horizon is truncated so long-running worlds keep bounded memory.
+- `web/`: the playground. Editor, world view, watch charts, and an inspector showing each stream's value and pressure.
+
+## Not yet
+
+From the vision, still to come: arrays and matrices of streams (the ladder up to attention), `.wake` as a value, two-way `<=>` springs, abstractions (named learners, loops, feedback), reaching into a running world, and lowering hot paths to fast kernels.

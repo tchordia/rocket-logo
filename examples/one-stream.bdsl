@@ -1,0 +1,17 @@
+// Rung 1: one stream.
+//
+// x is a single number moving over time. The feedback says "being far
+// from 3 hurts", and x responds to that pressure by stepping against it.
+// Try: change the 0.05 (how strongly x responds), or the 3, or the
+// feedback itself — what happens with (x - 3)^4? With abs(x - 3)?
+
+stream x = 0.5
+
+x <= (x - 3)^2                     // feedback: pressure into x
+x <~ x - 0.05 * pressure(x)        // response: x moves against the pressure
+
+draw camera(y: 2, size: 8)
+draw line(x1: -4, y1: 3, x2: 4, y2: 3)
+draw circle(x: 0, y: x, r: 0.3)
+
+watch x
